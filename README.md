@@ -8,6 +8,9 @@
 > 并支持 2025 新增附属数据（移除后几何体逐顶点一致）；本机 198 个 2025 文件中 166 个可转换。
 > v1.0.0 的"标记改写"只对合成测试文件有效，对真实 ZTL 不起作用。详见 [docs/真实ZTL转换.md](docs/真实ZTL转换.md)。
 
+<!-- GIF 占位 / GIF placeholder：录好后放到 docs/demo.gif，删掉下一行首尾的注释符号即可显示 -->
+<!-- <p align="center"><img src="docs/demo.gif" width="720" alt="demo"></p> -->
+
 > 觉得好用的话，点个 ⭐ Star 支持一下 · If you find it useful, please give it a ⭐ Star!
 
 ---
