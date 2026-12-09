@@ -1,0 +1,10 @@
+NOTICE — Third-party attribution:
+  The original ZBrush plugin "ZBridge 0.4.0" was created by Aniraiden and is
+  distributed as compiled binaries (.zsc / .dll). It is NOT included in this
+  repository, is not covered by this license, and all rights in it remain with
+  its original author. This repository is an independent re-implementation of
+  the engine and GUI, built on the ideas of that plugin.
+
+  Version-marker calibration ideas were referenced from the community tool
+  "ZTL2to22" (single-version 25 -> 22 only); this repository removes that
+  single-version limitation via an extensible version registry.

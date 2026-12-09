@@ -111,6 +111,6 @@ python build.py
 
 ## 许可
 
-本仓库代码以 **MIT** 授权（见 `LICENSE`）。
-需注意：MIT 仅覆盖本仓库内的代码与文档；**原始 ZBrush 插件 ZBridge 0.4.0（作者 Aniraiden）
+本仓库代码以 **AGPL-3.0** 授权（见 `LICENSE`）。
+需注意：AGPL-3.0 仅覆盖本仓库内的代码与文档；**原始 ZBrush 插件 ZBridge 0.4.0（作者 Aniraiden）
 不在本仓库内，其权利仍归原作者所有**。
