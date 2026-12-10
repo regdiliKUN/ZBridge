@@ -42,6 +42,9 @@ from tkinter import ttk, filedialog, messagebox
 from pathlib import Path
 from datetime import datetime
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from zb_i18n import tr, set_lang, get_lang, LANGS, FONTS  # noqa: E402
+
 # ======================================================================
 # 1. 版本注册表（单一真相源 / single source of truth）
 # ======================================================================
@@ -211,13 +214,11 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
     res["method"] = "binary"
     if fmt != ztl2022.FMT_2025:
         res["state"] = "major_incompatible"
-        res["detail"] = (f"源文件为 {ver}（格式 {fmt}）。真实文件转换目前只支持 ZBrush 2025/2026 保存的 ZTL "
-                         f"→ 2022 格式（可在 2022/2023/2024 中打开）。")
+        res["detail"] = tr("real_src_unsupported", ver=ver, fmt=fmt)
         return res
     if dst_id not in REAL_TARGETS:
         res["state"] = "major_incompatible"
-        res["detail"] = (f"目标 {dst_id} 不受支持：2025 文件只能转为 2022 格式（在 2022/2023/2024 中打开）。"
-                         f"更早的版本使用不同的网格格式，尚未实现。")
+        res["detail"] = tr("real_dst_unsupported", dst=dst_id)
         return res
     tmpl = ztl2022.Template.from_bin(_resource("template2022.bin"))
     out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
@@ -226,20 +227,27 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
                                progress=opts.get("progress"))
     except ztl2022.Unverified as e:
         res["state"] = "major_incompatible"
-        res["detail"] = f"{e}  如需尝试，可勾选“强制”（输出可能无法在 ZBrush 中打开）。"
+        msg = str(e)
+        try:      # 用引擎附带的结构信息重新组织成当前界面语言
+            unv = e.info["unverified"]
+            ks = sorted({k for _, k in unv}, key=str)
+            msg = tr("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(unv))
+        except Exception:
+            pass
+        res["detail"] = tr("unverified_hint", e=msg)
         return res
     except ztl2022.ConvertError as e:
-        res["state"] = "failure"; res["detail"] = f"转换失败：{e}"; return res
+        res["state"] = "failure"; res["detail"] = tr("convert_failed", e=e); return res
     res["out"] = out_path
     res["ok"] = True
     res["state"] = "done"
     res["replacements"] = info["meshes"]
-    note = "" if not info["unverified"] else "［强制模式：含未验证结构，请在 ZBrush 中打开检查］"
+    note = "" if not info["unverified"] else tr("note_forced")
     if info.get("dropped_features"):
-        note += f"［{info['dropped_features']} 个网格带有 2025 新增的附属数据（2022 没有对应功能），已移除，几何体不受影响］"
-    src_note = "" if src_id == "2025" else f"［源为 {ver}，按 2025 规则转换］"
-    res["detail"] = (f"已转换 {info['meshes']} 个网格块、{info['palettes']} 个工具面板参数块，"
-                     f"Stager 阶段随网格数据一起保留。输出：{Path(out_path).name} {note}{src_note}").strip()
+        note += tr("note_dropped", n=info["dropped_features"])
+    src_note = "" if src_id == "2025" else tr("note_src", ver=ver)
+    res["detail"] = tr("real_done", meshes=info["meshes"], palettes=info["palettes"],
+                       name=Path(out_path).name, note=note + src_note).strip()
     return res
 
 
@@ -253,7 +261,7 @@ def convert_file(src_path, dst_id, opts=None):
            "detail": "", "out": None, "replacements": 0, "method": None}
     try:
         if not os.path.isfile(src_path):
-            res["state"] = "failure"; res["detail"] = "源文件不存在"; return res
+            res["state"] = "failure"; res["detail"] = tr("src_missing"); return res
         import ztl2022
         fmt, ver = ztl2022.file_format(src_path)
         if fmt is not None:
@@ -262,28 +270,27 @@ def convert_file(src_path, dst_id, opts=None):
             data = f.read()
         src_id = detect_version(data)
         if src_id is None:
-            res["state"] = "failure"; res["detail"] = "无法识别源文件版本（非 ZTL 或未知头）"; return res
+            res["state"] = "failure"; res["detail"] = tr("unknown_version"); return res
         res["src_id"] = src_id
         if src_id == dst_id:
-            res["state"] = "empty"; res["detail"] = "源与目标版本相同，无需转换"; return res
+            res["state"] = "empty"; res["detail"] = tr("same_version"); return res
 
         markers, method, verified = collect_markers(src_id, dst_id)
         res["method"] = method
         if not markers and method != "identity":
             res["state"] = "major_incompatible"
-            res["detail"] = f"未注册 {src_id}->{dst_id} 的标记，跨代链路缺失"
+            res["detail"] = tr("no_markers", src=src_id, dst=dst_id)
             return res
         if not verified and not opts.get("force"):
             res["state"] = "major_incompatible"
-            res["detail"] = (f"路径 {src_id}->{dst_id} 含未验证跨代标记，"
-                             f"强制写出可能损坏文件。勾选'强制'或补全注册表标记后重试。")
+            res["detail"] = tr("unverified_path", src=src_id, dst=dst_id)
             return res
 
         new_data, repl = apply_markers(data, markers)
         res["replacements"] = repl
         if repl == 0 and not opts.get("force"):
             res["state"] = "major_incompatible"
-            res["detail"] = "未在任何位置匹配到版本标记，文件可能已损坏或版本识别有误"
+            res["detail"] = tr("no_match")
             return res
 
         out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
@@ -292,13 +299,12 @@ def convert_file(src_path, dst_id, opts=None):
         res["out"] = out_path
         res["ok"] = True
         res["state"] = "done"
-        res["detail"] = (f"已改写 {repl} 处标记（{method}），"
-                         f"非破坏式输出：{Path(out_path).name}")
+        res["detail"] = tr("rewrote", n=repl, method=method, name=Path(out_path).name)
         if not opts.get("no_verify") and not verified:
-            res["detail"] += " ［提醒：含未验证标记，请在目标 ZBrush 中打开校验］"
+            res["detail"] += tr("rewrote_unverified")
         return res
     except Exception as e:
-        res["state"] = "failure"; res["detail"] = f"异常：{e}"; return res
+        res["state"] = "failure"; res["detail"] = tr("exception", e=e); return res
 
 
 def export_goz(converted_path, dst_id):
@@ -314,9 +320,9 @@ def export_goz(converted_path, dst_id):
                        f"target_version={dst_id}\n"
                        f"source={Path(converted_path).name}\n"
                        f"generated={datetime.now().isoformat()}\n")
-        return {"ok": True, "out": goz_path, "detail": f"GOZ 已导出：{Path(goz_path).name}"}
+        return {"ok": True, "out": goz_path, "detail": tr("goz_done", name=Path(goz_path).name)}
     except Exception as e:
-        return {"ok": False, "out": None, "detail": f"GOZ 导出失败：{e}"}
+        return {"ok": False, "out": None, "detail": tr("goz_fail", e=e)}
 
 
 def max_span_report():
@@ -347,7 +353,7 @@ def max_span_report():
 # ======================================================================
 # 3. GUI（Tkinter，零外部依赖，保证 exe 自包含）
 # ======================================================================
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_ID = "ZBridge.Desktop.1"
 
 
@@ -378,7 +384,7 @@ def _settings_path():
 
 class Settings:
     DEFAULTS = {"onboarded": False, "target": "2022", "out_mode": "same", "out_dir": "",
-                "goz": False, "geometry": ""}
+                "goz": False, "geometry": "", "lang": "auto"}
 
     def __init__(self):
         self.path = _settings_path()
@@ -406,7 +412,7 @@ class Settings:
 # ---------- 文件信息（加入列表时即识别版本，提前告诉用户能不能转） ----------
 def inspect_file(path):
     """返回 dict(ver_text, convertible, reason, size)。只读文件头，很快。"""
-    info = {"ver_text": "未知", "convertible": False, "reason": "", "size": 0}
+    info = {"ver_text": tr("ver_unknown"), "convertible": False, "reason": "", "size": 0}
     try:
         info["size"] = os.path.getsize(path)
         import ztl2022
@@ -417,22 +423,22 @@ def inspect_file(path):
             if fmt == ztl2022.FMT_2025:
                 info["convertible"] = True
             else:
-                info["reason"] = "已是 2024 及更早格式，无需转换" if fmt == ztl2022.FMT_2022 \
-                    else f"格式号 {fmt} 暂不支持"
+                info["reason"] = tr("already_old") if fmt == ztl2022.FMT_2022 \
+                    else tr("fmt_unsupported", fmt=fmt)
             return info
         with open(path, "rb") as f:
             head = f.read(4096)
         sid = detect_version(head)
         if sid:
-            info["ver_text"] = f"{sid}（测试文件）"
+            info["ver_text"] = tr("test_file", sid=sid)
             info["convertible"] = True
         else:
-            info["reason"] = "不是 ZBrush ZTL 文件"
+            info["reason"] = tr("not_ztl")
     except OSError as e:
-        info["reason"] = f"无法读取：{e.strerror or e}"
+        info["reason"] = tr("cannot_read", e=e.strerror or e)
     except Exception as e:          # 文件头损坏等：标为不可转换，不影响其他文件
         info["convertible"] = False
-        info["reason"] = f"文件头无法解析：{e}"
+        info["reason"] = tr("header_bad", e=e)
     return info
 
 
@@ -563,25 +569,25 @@ class Theme:
 
 
 STATE_META = {
-    "empty":              ("就绪", Theme.MUTED),
-    "in_progress":        ("转换中", Theme.TEAL),
-    "done":               ("完成", Theme.GREEN),
-    "partial":            ("部分完成", Theme.YELLOW),
-    "failure":            ("失败", Theme.RED),
-    "major_incompatible": ("版本不兼容", Theme.RED),
-    "cancelled":          ("已中止", Theme.YELLOW),
+    "empty":              ("st_empty", Theme.MUTED),
+    "in_progress":        ("st_in_progress", Theme.TEAL),
+    "done":               ("st_done", Theme.GREEN),
+    "partial":            ("st_partial", Theme.YELLOW),
+    "failure":            ("st_failure", Theme.RED),
+    "major_incompatible": ("st_major_incompatible", Theme.RED),
+    "cancelled":          ("st_cancelled", Theme.YELLOW),
 }
 
 ROW_STATUS = {
-    "ready":   ("可转换", "ready"),
-    "skip":    ("不支持", "skip"),
-    "queued":  ("等待中", "queued"),
-    "running": ("转换中…", "running"),
-    "done":    ("✓ 完成", "done"),
-    "failure": ("✕ 失败", "failure"),
-    "major_incompatible": ("⚠ 不兼容", "warn"),
-    "empty":   ("无需转换", "skip"),
-    "cancelled": ("已跳过", "skip"),
+    "ready":   ("row_ready", "ready"),
+    "skip":    ("row_skip", "skip"),
+    "queued":  ("row_queued", "queued"),
+    "running": ("row_running", "running"),
+    "done":    ("row_done", "done"),
+    "failure": ("row_failure", "failure"),
+    "major_incompatible": ("row_major_incompatible", "warn"),
+    "empty":   ("row_empty", "skip"),
+    "cancelled": ("row_cancelled", "skip"),
 }
 
 
@@ -599,8 +605,11 @@ class ZBridgeApp:
         self.events = queue.Queue()
         self.pages = {}
         self.nav_items = {}
+        self._last_summary = None
+        set_lang(self.settings["lang"])
+        self._apply_font()
 
-        root.title("ZBridge — ZBrush 跨版本桥接器")
+        root.title(tr("win_title"))
         root.configure(bg=self.T.BG)
         root.minsize(self.px(900), self.px(620))
         geo = _visible_geometry(self.settings["geometry"])
@@ -609,7 +618,7 @@ class ZBridgeApp:
         self._style()
         self._build()
         self._set_state("empty")
-        self.log("ZBridge v%s 已启动。" % APP_VERSION)
+        self.log(tr("started", v=APP_VERSION))
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(60, self._poll_events)
 
@@ -738,14 +747,24 @@ class ZBridgeApp:
             tk.Label(left, image=self.img_logo, bg=T.SIDEBAR).pack(side="left", padx=(0, self.px(10)))
         tk.Label(left, text="ZBridge", bg=T.SIDEBAR, fg=T.TEXT,
                  font=self.font(15, "bold")).pack(side="left")
-        tk.Label(left, text="  ZBrush 跨版本 ZTL 转换", bg=T.SIDEBAR, fg=T.SUB,
+        tk.Label(left, text="  " + tr("subtitle"), bg=T.SIDEBAR, fg=T.SUB,
                  font=self.font(10)).pack(side="left", pady=(self.px(4), 0))
         right = tk.Frame(head, bg=T.SIDEBAR)
         right.pack(side="right", padx=self.px(14))
         tk.Label(right, text=f"v{APP_VERSION}", bg=T.SURFACE2, fg=T.SUB, font=self.font(9),
                  padx=self.px(8), pady=self.px(2)).pack(side="right", padx=(self.px(8), 0))
-        self.button(right, "？ 使用引导", self.show_onboarding, kind="ghost", size=9,
+        self.button(right, tr("btn_guide"), self.show_onboarding, kind="ghost", size=9,
                     padx=10, pady=4).pack(side="right")
+        names = [n for _, n in LANGS]
+        self.var_lang = tk.StringVar(value=dict(LANGS)[get_lang()])
+        cb = ttk.Combobox(right, textvariable=self.var_lang, values=names, state="readonly",
+                          width=9, font=self.font(9))
+        cb.pack(side="right", padx=(0, self.px(10)))
+        cb.bind("<<ComboboxSelected>>", lambda e: self.set_language(
+            next(c for c, n in LANGS if n == self.var_lang.get())))
+        self.lang_combo = cb
+        tk.Label(right, text="🌐", bg=T.SIDEBAR, fg=T.SUB, font=self.font(10)
+                 ).pack(side="right", padx=(0, self.px(4)))
 
         body = tk.Frame(self.root, bg=T.BG)
         body.pack(fill="both", expand=True)
@@ -756,10 +775,9 @@ class ZBridgeApp:
         side.pack_propagate(False)
         tk.Frame(body, bg=T.BORDER, width=1).pack(side="left", fill="y")
         tk.Frame(side, bg=T.SIDEBAR, height=self.px(12)).pack()
-        for key, icon, text in (("convert", "⇄", "转换 ZTL"), ("lab", "◇", "版本实验室"),
-                                ("log", "≡", "运行日志"), ("about", "ⓘ", "关于")):
-            self._nav_item(side, key, icon, text)
-        tip = tk.Label(side, text="提示：可直接把 .ztl\n文件拖进本窗口", bg=T.SIDEBAR, fg=T.MUTED,
+        for key, icon in (("convert", "⇄"), ("lab", "◇"), ("log", "≡"), ("about", "ⓘ")):
+            self._nav_item(side, key, icon, tr("nav_" + key))
+        tip = tk.Label(side, text=tr("side_tip"), bg=T.SIDEBAR, fg=T.MUTED,
                        font=self.font(9), justify="left")
         tip.pack(side="bottom", anchor="w", padx=self.px(18), pady=self.px(16))
 
@@ -779,11 +797,11 @@ class ZBridgeApp:
         bar.pack_propagate(False)
         self.state_dot = tk.Label(bar, text="●", bg=T.SIDEBAR, fg=T.MUTED, font=self.font(9))
         self.state_dot.pack(side="left", padx=(self.px(14), self.px(4)))
-        self.state_text = tk.Label(bar, text="就绪", bg=T.SIDEBAR, fg=T.SUB, font=self.font(9))
+        self.state_text = tk.Label(bar, text=tr("st_empty"), bg=T.SIDEBAR, fg=T.SUB, font=self.font(9))
         self.state_text.pack(side="left")
         self.status_msg = tk.Label(bar, text="", bg=T.SIDEBAR, fg=T.MUTED, font=self.font(9))
         self.status_msg.pack(side="left", padx=self.px(14))
-        tk.Label(bar, text="源文件不会被修改 · 输出为 原名_to<版本>.ztl", bg=T.SIDEBAR,
+        tk.Label(bar, text=tr("status_hint"), bg=T.SIDEBAR,
                  fg=T.MUTED, font=self.font(9)).pack(side="right", padx=self.px(14))
 
         self.show_page("convert")
@@ -845,18 +863,18 @@ class ZBridgeApp:
         # 先占住底部（操作栏、选项卡片），列表区再吃剩余空间：窗口再矮也不会把按钮挤没
         act = tk.Frame(page, bg=T.BG)
         act.pack(fill="x", side="bottom")
-        c2 = self.card(page, "目标版本与输出", "2", side="bottom")
+        c2 = self.card(page, tr("card_target"), "2", side="bottom")
         # ① 文件
-        c1 = self.card(page, "选择 ZTL 文件", "1", fill="both", expand=True)
+        c1 = self.card(page, tr("card_files"), "1", fill="both", expand=True)
         tools = tk.Frame(c1.header, bg=T.SURFACE)
         tools.pack(side="right")
-        self.btn_clear = self.button(tools, "清空", self.clear_files, kind="ghost", size=9, padx=10, pady=4)
+        self.btn_clear = self.button(tools, tr("btn_clear"), self.clear_files, kind="ghost", size=9, padx=10, pady=4)
         self.btn_clear.pack(side="right", padx=(self.px(6), 0))
-        self.btn_remove = self.button(tools, "移除所选", self.remove_selected, kind="ghost", size=9, padx=10, pady=4)
+        self.btn_remove = self.button(tools, tr("btn_remove"), self.remove_selected, kind="ghost", size=9, padx=10, pady=4)
         self.btn_remove.pack(side="right", padx=(self.px(6), 0))
-        self.btn_add_dir = self.button(tools, "添加文件夹", self.pick_folder, kind="ghost", size=9, padx=10, pady=4)
+        self.btn_add_dir = self.button(tools, tr("btn_add_dir"), self.pick_folder, kind="ghost", size=9, padx=10, pady=4)
         self.btn_add_dir.pack(side="right", padx=(self.px(6), 0))
-        self.btn_add = self.button(tools, "＋ 添加文件", self.pick_files, size=9, padx=12, pady=4)
+        self.btn_add = self.button(tools, tr("btn_add"), self.pick_files, size=9, padx=12, pady=4)
         self.btn_add.pack(side="right")
 
         self.detail = tk.Label(c1, text="", bg=T.SURFACE, fg=T.SUB, font=self.font(9),
@@ -876,11 +894,9 @@ class ZBridgeApp:
         self.tree_wrap = tk.Frame(self.list_host, bg=T.SURFACE)
         cols = ("name", "ver", "size", "status")
         self.tree = ttk.Treeview(self.tree_wrap, columns=cols, show="headings", selectmode="extended", height=5)
-        for c, text, w, anchor, stretch in (("name", "文件", 300, "w", True),
-                                            ("ver", "识别版本", 150, "w", False),
-                                            ("size", "大小", 90, "e", False),
-                                            ("status", "状态", 120, "w", False)):
-            self.tree.heading(c, text=text, anchor=anchor)
+        for c, w, anchor, stretch in (("name", 300, "w", True), ("ver", 150, "w", False),
+                                      ("size", 90, "e", False), ("status", 130, "w", False)):
+            self.tree.heading(c, text=tr("col_" + c), anchor=anchor)
             self.tree.column(c, width=self.px(w), anchor=anchor, stretch=stretch)
         for tag, col in (("ready", T.TEXT), ("skip", T.MUTED), ("queued", T.SUB),
                          ("running", T.TEAL), ("done", T.GREEN), ("failure", T.RED),
@@ -897,7 +913,7 @@ class ZBridgeApp:
         # ② 目标与输出
         r1 = tk.Frame(c2, bg=T.SURFACE)
         r1.pack(fill="x")
-        self.label(r1, "转换为", T.SUB, 10).pack(side="left", padx=(0, self.px(10)))
+        self.label(r1, tr("convert_to"), T.SUB, 10).pack(side="left", padx=(0, self.px(10)))
         self.var_dst = tk.StringVar(value=self.settings["target"] if self.settings["target"] in ("2022", "2023", "2024") else "2022")
         self.seg_btns = {}
         seg = tk.Frame(r1, bg=T.BORDER)
@@ -909,15 +925,17 @@ class ZBridgeApp:
             b.bind("<Button-1>", lambda e, v=vid: self._pick_target(v))
             self.seg_btns[vid] = b
         self._pick_target(self.var_dst.get())
-        self.label(r1, "三者输出同一种 2022 格式，2022 / 2023 / 2024 都能打开", T.MUTED, 9
-                   ).pack(side="left", padx=self.px(12))
+        self.same_note = self.label(r1, tr("same_format_note"), T.MUTED, 9, anchor="w", justify="left")
+        self.same_note.pack(side="left", fill="x", expand=True, padx=(self.px(12), 0))
+        self.same_note.bind("<Configure>", lambda e: self.same_note.configure(
+            wraplength=max(self.px(120), e.width - self.px(2))))
 
         r2 = tk.Frame(c2, bg=T.SURFACE)
         r2.pack(fill="x", pady=(self.px(12), 0))
-        self.label(r2, "输出到", T.SUB, 10).pack(side="left", padx=(0, self.px(10)))
+        self.label(r2, tr("output_to"), T.SUB, 10).pack(side="left", padx=(0, self.px(10)))
         self.var_out_mode = tk.StringVar(value=self.settings["out_mode"])
         self.var_out_dir = tk.StringVar(value=self.settings["out_dir"])
-        for val, text in (("same", "源文件所在文件夹"), ("custom", "指定文件夹")):
+        for val, text in (("same", tr("out_same")), ("custom", tr("out_custom"))):
             tk.Radiobutton(r2, text=text, value=val, variable=self.var_out_mode,
                            command=self._on_out_mode, bg=T.SURFACE, fg=T.TEXT,
                            selectcolor=T.SURFACE2, activebackground=T.SURFACE,
@@ -925,29 +943,29 @@ class ZBridgeApp:
                            highlightthickness=0, bd=0).pack(side="left", padx=(0, self.px(10)))
         self.out_dir_lbl = tk.Label(r2, textvariable=self.var_out_dir, bg=T.SURFACE2, fg=T.SUB,
                                     font=self.font(9), anchor="w", padx=self.px(8), pady=self.px(3))
-        self.out_dir_btn = self.button(r2, "浏览…", self.pick_out_dir, kind="ghost", size=9, padx=10, pady=3)
+        self.out_dir_btn = self.button(r2, tr("btn_browse"), self.pick_out_dir, kind="ghost", size=9, padx=10, pady=3)
 
         r3 = tk.Frame(c2, bg=T.SURFACE)
         r3.pack(fill="x", pady=(self.px(12), 0))
         self.var_goz = tk.BooleanVar(value=bool(self.settings["goz"]))
         self.var_force = tk.BooleanVar(value=False)
-        tk.Checkbutton(r3, text="同时打包为 .goz", variable=self.var_goz, bg=T.SURFACE, fg=T.TEXT,
+        tk.Checkbutton(r3, text=tr("chk_goz"), variable=self.var_goz, bg=T.SURFACE, fg=T.TEXT,
                        selectcolor=T.SURFACE2, activebackground=T.SURFACE, activeforeground=T.TEXT,
                        font=self.font(10), highlightthickness=0, bd=0).pack(side="left")
-        tk.Checkbutton(r3, text="强制转换未验证的结构（不推荐，输出可能打不开）", variable=self.var_force,
+        tk.Checkbutton(r3, text=tr("chk_force"), variable=self.var_force,
                        bg=T.SURFACE, fg=T.ORANGE, selectcolor=T.SURFACE2, activebackground=T.SURFACE,
                        activeforeground=T.ORANGE, font=self.font(10), highlightthickness=0,
                        bd=0).pack(side="left", padx=(self.px(20), 0))
         self._on_out_mode()
 
         # 操作栏
-        self.btn_go = self.button(act, "开始转换", self.start_convert, size=12, padx=28, pady=9)
+        self.btn_go = self.button(act, tr("btn_go"), self.start_convert, size=12, padx=28, pady=9)
         self.btn_go.pack(side="right")
-        self.btn_stop = self.button(act, "中止", self.cancel_convert, kind="ghost", padx=16, pady=9)
-        self.btn_open = self.button(act, "打开输出文件夹", self.open_output, kind="ghost", padx=14, pady=9)
+        self.btn_stop = self.button(act, tr("btn_stop"), self.cancel_convert, kind="ghost", padx=16, pady=9)
+        self.btn_open = self.button(act, tr("btn_open_out"), self.open_output, kind="ghost", padx=14, pady=9)
         prog = tk.Frame(act, bg=T.BG)
         prog.pack(side="left", fill="x", expand=True, padx=(0, self.px(18)))
-        self.prog_text = tk.Label(prog, text="添加文件后点击「开始转换」", bg=T.BG, fg=T.SUB,
+        self.prog_text = tk.Label(prog, text=tr("prog_hint"), bg=T.BG, fg=T.SUB,
                                   font=self.font(10), anchor="w")
         self.prog_text.pack(fill="x")
         self.progress = ttk.Progressbar(prog, style="Z.Horizontal.TProgressbar", maximum=1000)
@@ -964,10 +982,10 @@ class ZBridgeApp:
         cy = h // 2
         if self.img_logo:
             c.create_image(w // 2, cy - self.px(30), image=self.img_logo)
-        c.create_text(w // 2, cy + self.px(8), text="点击添加 .ztl 文件，或把文件拖到这里",
+        c.create_text(w // 2, cy + self.px(8), text=tr("drop_main"),
                       fill=T.TEXT, font=self.font(11, "bold"))
         c.create_text(w // 2, cy + self.px(32),
-                      text="也可以把文件直接拖到桌面上的 ZBridge 图标上打开",
+                      text=tr("drop_sub"),
                       fill=T.MUTED, font=self.font(9))
 
     def _refresh_list_view(self):
@@ -989,12 +1007,12 @@ class ZBridgeApp:
                               bg=self.btn_go._base_bg if n_ok and not running else self.T.SURFACE2)
         if not running:
             if not has:
-                self.prog_text.configure(text="添加文件后点击「开始转换」", fg=self.T.SUB)
+                self.prog_text.configure(text=tr("prog_hint"), fg=self.T.SUB)
             elif self.state == "empty":
                 skip = len(self.files) - n_ok
-                msg = f"共 {len(self.files)} 个文件，{n_ok} 个可转换"
+                msg = tr("n_files", n=len(self.files), ok=n_ok)
                 if skip:
-                    msg += f"，{skip} 个将跳过（选中查看原因）"
+                    msg += tr("n_skip", n=skip)
                 self.prog_text.configure(text=msg, fg=self.T.SUB)
 
     def _pick_target(self, vid):
@@ -1010,7 +1028,7 @@ class ZBridgeApp:
         custom = self.var_out_mode.get() == "custom"
         if custom:
             if not self.var_out_dir.get():
-                self.var_out_dir.set("（未选择）")
+                self.var_out_dir.set(tr("not_chosen"))
             self.out_dir_lbl.pack(side="left", fill="x", expand=True, padx=(0, self.px(6)))
             self.out_dir_btn.pack(side="left")
         else:
@@ -1018,28 +1036,28 @@ class ZBridgeApp:
             self.out_dir_btn.pack_forget()
 
     def pick_out_dir(self):
-        d = filedialog.askdirectory(title="选择输出文件夹")
+        d = filedialog.askdirectory(title=tr("dlg_out_dir"))
         if d:
             self.var_out_dir.set(os.path.normpath(d))
 
     def pick_files(self):
         if self.worker:
             return
-        files = filedialog.askopenfilenames(title="选择 ZTL 文件",
-                                            filetypes=[("ZBrush 工具文件", "*.ztl"), ("所有文件", "*.*")])
+        files = filedialog.askopenfilenames(title=tr("dlg_pick_files"),
+                                            filetypes=[(tr("ft_ztl"), "*.ztl"), (tr("ft_all"), "*.*")])
         if files:
             self.add_files(files)
 
     def pick_folder(self):
         if self.worker:
             return
-        d = filedialog.askdirectory(title="选择包含 .ztl 的文件夹（含子文件夹）")
+        d = filedialog.askdirectory(title=tr("dlg_pick_folder"))
         if d:
             self.add_files([d])
 
     def add_files(self, paths):
         if self.worker:
-            self.flash("正在转换，请等待完成后再添加文件")
+            self.flash(tr("busy_add"))
             return
         found = []
         for p in paths:
@@ -1059,13 +1077,13 @@ class ZBridgeApp:
             status = "ready" if info["convertible"] else "skip"
             text, tag = ROW_STATUS[status]
             iid = self.tree.insert("", "end", values=(os.path.basename(p), info["ver_text"],
-                                                      human_size(info["size"]), text), tags=(tag,))
-            self.files[iid] = {"path": p, "info": info, "result": None}
+                                                      human_size(info["size"]), tr(text)), tags=(tag,))
+            self.files[iid] = {"path": p, "info": info, "result": None, "status": status}
             added += 1
         if paths and not found:
-            self.flash("没有找到 .ztl 文件")
+            self.flash(tr("no_ztl_found"))
         elif added:
-            self.log(f"已添加 {added} 个文件")
+            self.log(tr("added_n", n=added))
             if self.state not in ("empty", "in_progress"):
                 self._set_state("empty")
         self._refresh_list_view()
@@ -1103,9 +1121,9 @@ class ZBridgeApp:
                 txt += "  " + r["goz"]
             fg = {"done": self.T.GREEN}.get(r["state"], self.T.ORANGE)
             if r.get("out"):
-                txt += "    （双击打开所在位置）"
+                txt += tr("dbl_click_hint")
         elif f["info"]["reason"]:
-            txt, fg = "跳过原因：" + f["info"]["reason"], self.T.MUTED
+            txt, fg = tr("skip_reason", r=f["info"]["reason"]), self.T.MUTED
         else:
             txt, fg = f["path"], self.T.SUB
         self.detail.configure(text=txt, fg=fg)
@@ -1137,11 +1155,11 @@ class ZBridgeApp:
             return
         jobs = [(iid, f["path"]) for iid, f in self.files.items() if f["info"]["convertible"]]
         if not jobs:
-            self.flash("列表里没有可转换的文件")
+            self.flash(tr("no_convertible"))
             return
         out_dir = self._out_dir()
         if out_dir is False:
-            messagebox.showwarning("输出文件夹", "请先选择一个存在的输出文件夹，或改为输出到源文件所在文件夹。")
+            messagebox.showwarning(tr("mb_out_dir_t"), tr("mb_out_dir"))
             return
         if out_dir:
             seen, dup = set(), []
@@ -1151,12 +1169,11 @@ class ZBridgeApp:
                     dup.append(k)
                 seen.add(k)
             if dup and not messagebox.askyesno(
-                    "文件重名", "以下文件名在列表里出现了不止一次，输出到同一个文件夹时后转换的会覆盖先转换的：\n\n"
-                    + "\n".join(dup[:10]) + ("\n…" if len(dup) > 10 else "")
-                    + "\n\n仍然继续？（建议改为「源文件所在文件夹」）", icon="warning"):
+                    tr("mb_dup_t"), tr("mb_dup", names="\n".join(dup[:10]) + ("\n…" if len(dup) > 10 else "")),
+                    icon="warning"):
                 return
         if self.var_force.get() and not messagebox.askyesno(
-                "强制转换", "强制模式会写出未经验证的结构，输出文件很可能无法在 ZBrush 中打开。\n\n确定继续？",
+                tr("mb_force_t"), tr("mb_force"),
                 icon="warning"):
             return
         self._persist()
@@ -1170,12 +1187,13 @@ class ZBridgeApp:
             self._row_status(iid, st)
         self.progress["value"] = 0
         self._set_state("in_progress")
-        self.log(f"开始转换 {len(jobs)} 个文件 → ZBrush {dst}" + ("（含 GOZ）" if goz else ""))
+        self._last_summary = None
+        self.log(tr("log_start", n=len(jobs), dst=dst) + (tr("log_with_goz") if goz else ""))
         self.worker = threading.Thread(target=self._work, args=(jobs, dst, opts, goz), daemon=True)
         self.worker.start()
         self.btn_go.pack_forget()
         self.btn_open.pack_forget()
-        self.btn_stop.configure(state="normal", text="中止")
+        self.btn_stop.configure(state="normal", text=tr("btn_stop"))
         self.btn_stop.pack(side="right")
         self._refresh_list_view()
 
@@ -1198,7 +1216,7 @@ class ZBridgeApp:
                         r["goz"] = g["detail"]
                 except Exception as e:
                     r = {"src": path, "dst": dst, "ok": False, "state": "failure",
-                         "detail": f"异常：{e}", "out": None}
+                         "detail": tr("exception", e=e), "out": None}
                 if r["ok"]:
                     stats["ok"] += 1
                 elif r["state"] == "major_incompatible":
@@ -1220,7 +1238,7 @@ class ZBridgeApp:
                     _, iid, k, n = ev
                     self._row_status(iid, "running")
                     self.tree.see(iid)
-                    self.prog_text.configure(text=f"正在转换 {k + 1}/{n}：{os.path.basename(self.files[iid]['path'])}",
+                    self.prog_text.configure(text=tr("converting_k", k=k + 1, n=n, name=os.path.basename(self.files[iid]['path'])),
                                              fg=self.T.TEXT)
                 elif kind == "progress":
                     self.progress["value"] = int(ev[1] * 1000)
@@ -1245,7 +1263,7 @@ class ZBridgeApp:
             pass
         except Exception as e:      # 单个事件出错不能让轮询停掉
             try:
-                self.log(f"处理事件出错：{e}", "err")
+                self.log(tr("event_error", e=e), "err")
             except Exception:
                 pass
         finally:
@@ -1263,21 +1281,14 @@ class ZBridgeApp:
         else:
             st = "major_incompatible" if stats["incompat"] and not stats["fail"] else "failure"
         self._set_state(st)
-        parts = [f"成功 {ok}"]
-        if stats["incompat"]:
-            parts.append(f"不兼容 {stats['incompat']}")
-        if stats["fail"]:
-            parts.append(f"失败 {stats['fail']}")
-        if stats["cancel"]:
-            parts.append(f"已跳过 {stats['cancel']}")
-        summary = "完成：" + "，".join(parts) + f"（共 {n}）"
-        self.prog_text.configure(text=summary + ("　选中失败的行可查看原因" if bad else ""),
-                                 fg=self.T.GREEN if st == "done" else self.T.YELLOW if ok else self.T.RED)
+        self._last_summary = (stats, n, st)
+        summary, fg, _ = self._summary_text()
+        self.prog_text.configure(text=summary, fg=fg)
         self.log(summary, "ok" if st == "done" else "err")
         if bad:
             self._set_badge("log", str(bad))
         self.btn_stop.pack_forget()
-        self.btn_go.configure(text="重新转换" if ok == n else "重试")
+        self.btn_go.configure(text=tr("btn_reconvert") if ok == n else tr("btn_retry"))
         self.btn_go.pack(side="right")
         if ok:
             self.btn_open.pack(side="right", padx=(0, self.px(8)))
@@ -1287,18 +1298,34 @@ class ZBridgeApp:
         except Exception:
             pass
 
+    def _summary_text(self):
+        """按当前语言生成上次转换的汇总文字 → (text, color, all_ok)。"""
+        stats, n, st = self._last_summary
+        ok, bad = stats["ok"], stats["fail"] + stats["incompat"]
+        parts = [tr("sum_ok", n=ok)]
+        if stats["incompat"]:
+            parts.append(tr("sum_incompat", n=stats["incompat"]))
+        if stats["fail"]:
+            parts.append(tr("sum_fail", n=stats["fail"]))
+        if stats["cancel"]:
+            parts.append(tr("sum_skip", n=stats["cancel"]))
+        text = tr("summary", parts=tr("sum_sep").join(parts), n=n) + (tr("sum_see_why") if bad else "")
+        fg = self.T.GREEN if st == "done" else self.T.YELLOW if ok else self.T.RED
+        return text, fg, ok == n
+
     def cancel_convert(self):
         if self.worker:
             self.cancel_flag.set()
-            self.btn_stop.configure(text="正在停止…", state="disabled")
-            self.flash("当前文件完成后停止")
+            self.btn_stop.configure(text=tr("stopping"), state="disabled")
+            self.flash(tr("stop_after"))
 
     def _row_status(self, iid, st):
         if iid not in self.files:
             return
+        self.files[iid]["status"] = st
         text, tag = ROW_STATUS.get(st, (st, "skip"))
         vals = list(self.tree.item(iid, "values"))
-        vals[3] = text
+        vals[3] = tr(text)
         self.tree.item(iid, values=vals, tags=(tag,))
 
     # ------------------------------------------------------------------ 实验室
@@ -1306,15 +1333,17 @@ class ZBridgeApp:
         T = self.T
         note = tk.Frame(page, bg="#2a2440", padx=self.px(14), pady=self.px(10))
         note.pack(fill="x", pady=(0, self.px(12)))
-        tk.Label(note, text="实验功能", bg=T.VIOLET, fg=T.INK, font=self.font(9, "bold"),
+        tk.Label(note, text=tr("lab_badge"), bg=T.VIOLET, fg=T.INK, font=self.font(9, "bold"),
                  padx=self.px(6)).pack(side="left", padx=(0, self.px(10)))
-        tk.Label(note, text="演示 20 个版本节点之间的标记改写规划，只对合成测试文件生效；真实 .ztl 请用「转换 ZTL」页。",
-                 bg="#2a2440", fg="#cfc8ff", font=self.font(9), wraplength=self.px(640),
-                 justify="left").pack(side="left", fill="x")
+        lab_note = tk.Label(note, text=tr("lab_note"), anchor="w",
+                            bg="#2a2440", fg="#cfc8ff", font=self.font(9), wraplength=self.px(640),
+                            justify="left")
+        lab_note.pack(side="left", fill="x", expand=True)
+        lab_note.bind("<Configure>", lambda e: lab_note.configure(wraplength=max(self.px(200), e.width - self.px(2))))
 
         row = tk.Frame(page, bg=T.BG)
         row.pack(fill="both", expand=True)
-        c1 = self.card(row, "版本集合", fill="y")
+        c1 = self.card(row, tr("card_versions"), fill="y")
         c1.master.pack_configure(side="left", fill="y", padx=(0, self.px(12)), pady=0)
         grid = tk.Frame(c1, bg=T.SURFACE)
         grid.pack()
@@ -1329,28 +1358,29 @@ class ZBridgeApp:
                                                            pady=self.px(1))
         btns = tk.Frame(c1, bg=T.SURFACE)
         btns.pack(fill="x", pady=(self.px(10), 0))
-        self.button(btns, "全选", lambda: [v.set(True) for v in self.jump_vars.values()],
+        self.button(btns, tr("btn_all"), lambda: [v.set(True) for v in self.jump_vars.values()],
                     kind="ghost", size=9, padx=10, pady=3).pack(side="left")
-        self.button(btns, "清空", lambda: [v.set(False) for v in self.jump_vars.values()],
+        self.button(btns, tr("btn_clear"), lambda: [v.set(False) for v in self.jump_vars.values()],
                     kind="ghost", size=9, padx=10, pady=3).pack(side="left", padx=self.px(6))
 
-        c2 = self.card(row, "跳转", fill="both", expand=True)
+        c2 = self.card(row, tr("card_jump"), fill="both", expand=True)
         c2.master.pack_configure(side="left", pady=0)
         sel = tk.Frame(c2, bg=T.SURFACE)
         sel.pack(fill="x")
         self.var_cur = tk.StringVar(value="2025")
         self.var_tgt = tk.StringVar(value="2022")
-        for lbl, var in (("当前版本", self.var_cur), ("目标版本", self.var_tgt)):
+        for lbl, var in ((tr("cur_ver"), self.var_cur), (tr("tgt_ver"), self.var_tgt)):
             self.label(sel, lbl, T.SUB, 10).pack(side="left", padx=(0, self.px(6)))
             ttk.Combobox(sel, textvariable=var, values=ORDER, state="readonly",
                          width=9, font=self.font(10)).pack(side="left", padx=(0, self.px(18)))
         bb = tk.Frame(c2, bg=T.SURFACE)
         bb.pack(fill="x", pady=self.px(12))
-        self.button(bb, "直接跳转", lambda: self._jump("direct"), color=T.VIOLET, size=10).pack(side="left")
-        self.button(bb, "随机跳转", lambda: self._jump("random"), color=T.VIOLET, size=10).pack(side="left", padx=self.px(8))
-        self.button(bb, "只看规划", lambda: self._jump("plan"), kind="ghost", size=10).pack(side="left")
-        self.label(c2, "「直接 / 随机跳转」会用转换页列表里的第一个文件实际执行；列表为空时只输出规划。",
-                   T.MUTED, 9).pack(anchor="w")
+        self.button(bb, tr("btn_direct"), lambda: self._jump("direct"), color=T.VIOLET, size=10).pack(side="left")
+        self.button(bb, tr("btn_random"), lambda: self._jump("random"), color=T.VIOLET, size=10).pack(side="left", padx=self.px(8))
+        self.button(bb, tr("btn_plan"), lambda: self._jump("plan"), kind="ghost", size=10).pack(side="left")
+        hint = self.label(c2, tr("lab_hint"), T.MUTED, 9, anchor="w", justify="left")
+        hint.pack(anchor="w", fill="x")
+        c2.bind("<Configure>", lambda e: hint.configure(wraplength=max(self.px(200), e.width - self.px(40))))
         self.jump_log = self._textbox(c2, height=10)
 
     def _textbox(self, parent, height=10):
@@ -1380,7 +1410,7 @@ class ZBridgeApp:
         active = [vid for vid, v in self.jump_vars.items() if v.get()]
         cur = self.var_cur.get()
         if len(active) < 2:
-            messagebox.showwarning("版本集合", "至少勾选 2 个版本。")
+            messagebox.showwarning(tr("card_versions"), tr("mb_versions"))
             return
         if mode == "random":
             pool = [x for x in active if x != cur]
@@ -1389,33 +1419,34 @@ class ZBridgeApp:
         else:
             tgt = self.var_tgt.get()
         if cur == tgt:
-            self._append(self.jump_log, f"当前即 {cur}，无需跳转。\n")
+            self._append(self.jump_log, tr("lab_same", cur=cur))
             return
         if tgt not in active or cur not in active:
-            self._append(self.jump_log, f"{cur} 或 {tgt} 不在勾选的集合内。\n", "err")
+            self._append(self.jump_log, tr("lab_not_in", cur=cur, tgt=tgt), "err")
             return
         markers, method, verified = collect_markers(cur, tgt)
-        self._append(self.jump_log, f"[规划] {cur} → {tgt}：方式={method}，标记 {len(markers)} 处，"
-                                    f"{'已验证' if verified else '未验证'}\n", "ok" if verified else "err")
+        self._append(self.jump_log, tr("lab_plan", cur=cur, tgt=tgt, method=method, n=len(markers),
+                                       v=tr("verified") if verified else tr("unverified")),
+                     "ok" if verified else "err")
         first = next((f["path"] for f in self.files.values()), None)
         if mode != "plan" and first:
             opts = {"force": self.var_force.get()}
 
             def run():   # 后台线程：不碰 tkinter，结果交给 _poll_events 显示
                 r = convert_file(first, tgt, opts)
-                self.events.put(("lab", f"[执行] {os.path.basename(first)} → {tgt}：{r['detail']}\n",
+                self.events.put(("lab", tr("lab_run", name=os.path.basename(first), tgt=tgt, d=r['detail']),
                                  "ok" if r["ok"] else "err"))
             threading.Thread(target=run, daemon=True).start()
 
     # ------------------------------------------------------------------ 日志页
     def _page_log(self, page):
         T = self.T
-        c = self.card(page, "运行日志", fill="both", expand=True)
+        c = self.card(page, tr("card_log"), fill="both", expand=True)
         tools = tk.Frame(c.header, bg=T.SURFACE)
         tools.pack(side="right")
-        self.button(tools, "清空", self._clear_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right", padx=(self.px(6), 0))
-        self.button(tools, "保存为文件…", self._save_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right", padx=(self.px(6), 0))
-        self.button(tools, "复制全部", self._copy_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right")
+        self.button(tools, tr("btn_clear"), self._clear_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right", padx=(self.px(6), 0))
+        self.button(tools, tr("btn_save_log"), self._save_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right", padx=(self.px(6), 0))
+        self.button(tools, tr("btn_copy_all"), self._copy_log, kind="ghost", size=9, padx=10, pady=4).pack(side="right")
         self.log_box = self._textbox(c, height=20)
 
     def log(self, msg, tag=None):
@@ -1427,19 +1458,19 @@ class ZBridgeApp:
     def _copy_log(self):
         self.root.clipboard_clear()
         self.root.clipboard_append(self.log_box.get("1.0", "end-1c"))
-        self.flash("日志已复制到剪贴板")
+        self.flash(tr("log_copied"))
 
     def _save_log(self):
-        p = filedialog.asksaveasfilename(title="保存日志", defaultextension=".txt",
+        p = filedialog.asksaveasfilename(title=tr("dlg_save_log"), defaultextension=".txt",
                                          initialfile=f"zbridge_{datetime.now():%Y%m%d_%H%M%S}.log.txt",
-                                         filetypes=[("文本文件", "*.txt")])
+                                         filetypes=[(tr("ft_txt"), "*.txt")])
         if p:
             try:
                 with open(p, "w", encoding="utf-8") as f:
                     f.write(self.log_box.get("1.0", "end-1c"))
-                self.flash("日志已保存")
+                self.flash(tr("log_saved"))
             except OSError as e:
-                messagebox.showerror("保存日志", f"保存失败：{e.strerror or e}")
+                messagebox.showerror(tr("dlg_save_log"), tr("save_failed", e=e.strerror or e))
 
     def _clear_log(self):
         self.log_box.configure(state="normal")
@@ -1456,56 +1487,33 @@ class ZBridgeApp:
         info = tk.Frame(top, bg=T.BG)
         info.pack(side="left", fill="x")
         self.label(info, "ZBridge", T.TEXT, 20, "bold").pack(anchor="w")
-        self.label(info, f"版本 {APP_VERSION}  ·  ZBrush 跨版本 ZTL 转换工具", T.SUB, 10).pack(anchor="w")
-        self.label(info, "图标：Z 的下横即桥面，橙色（2025/2026）经过桥到达青色（2022）。", T.MUTED, 9
+        self.label(info, tr("about_ver", v=APP_VERSION), T.SUB, 10).pack(anchor="w")
+        self.label(info, tr("about_icon"), T.MUTED, 9, justify="left", wraplength=self.px(520)
                    ).pack(anchor="w", pady=(self.px(6), 0))
 
-        c = self.card(page, "能做什么")
-        for line, col in (
-                ("✓  ZBrush 2025 / 2026 保存的 .ztl → 2022 格式（ZBrush 2022 / 2023 / 2024 都能打开）", T.GREEN),
-                ("✓  网格、细分、多子工具、名称、多边形组、贴图、图层、Stager 阶段随文件保留", T.GREEN),
-                ("✓  源文件永不修改；写完做结构校验，校验失败不留下文件", T.GREEN),
-                ("✕  转到 2021 及更早版本；2022 → 2025 方向（2025 可直接打开 2022 文件）", T.MUTED)):
-            self.label(c, line, col, 10, anchor="w", justify="left").pack(anchor="w", pady=self.px(2))
+        c = self.card(page, tr("card_can"))
+        can_lbls = []
+        for key, col in (("can_1", T.GREEN), ("can_2", T.GREEN), ("can_3", T.GREEN), ("can_4", T.MUTED)):
+            lb = self.label(c, tr(key), col, 10, anchor="w", justify="left")
+            lb.pack(anchor="w", fill="x", pady=self.px(2))
+            can_lbls.append(lb)
+        c.bind("<Configure>", lambda e: [lb.configure(wraplength=max(self.px(200), e.width - self.px(40)))
+                                         for lb in can_lbls])
 
-        c2 = self.card(page, "命令行与其他", fill="both", expand=True)
+        c2 = self.card(page, tr("card_cli"), fill="both", expand=True)
         txt = self._textbox(c2, height=8)
-        self._append(txt, "批量转换：ZBridge.exe --convert a.ztl b.ztl --to 2022 [--force]\n"
-                          "          结果写入当前目录 zbridge_cli.log\n"
-                          "自检：    ZBridge.exe --selftest\n"
-                          "能力报告：ZBridge.exe --report\n"
-                          f"设置文件：{self.settings.path}\n\n")
-        self._append(txt, max_span_report() + "\n")
-        self._append(txt, "\n原始 ZBrush 插件 ZBridge 0.4.0 作者：Aniraiden；本程序为独立重新实现。\n", "ts")
+        self._append(txt, tr("cli_help", path=self.settings.path))
+        if get_lang() == "zh":       # 能力报告（CLI 输出）只有中文
+            self._append(txt, max_span_report() + "\n")
+        else:
+            self._append(txt, tr("report_cli_only"))
+        self._append(txt, tr("credit"), "ts")
         txt.see("1.0")
 
     # ------------------------------------------------------------------ 引导
-    ONBOARD_STEPS = (
-        ("欢迎使用 ZBridge",
-         "把 ZBrush 2025 / 2026 保存的 .ztl 文件转换成 2022 格式，\n"
-         "这样就能在 ZBrush 2022、2023、2024 里打开。\n\n"
-         "源文件永远不会被修改，转换结果另存为新文件。",
-         None),
-        ("第 1 步 · 添加文件",
-         "点击「＋ 添加文件」或「添加文件夹」（会包含子文件夹）。\n\n"
-         "更快的方式：直接把 .ztl 拖进窗口，\n"
-         "或拖到桌面上的 ZBridge 图标上。\n\n"
-         "列表会自动识别每个文件的版本：标为「可转换」的才会处理，\n"
-         "灰色的会跳过 —— 选中它可以看到原因。",
-         "convert"),
-        ("第 2 步 · 选择目标版本",
-         "选择 ZBrush 2022、2023 或 2024 —— 三者输出同一种格式。\n\n"
-         "默认输出到源文件旁边，文件名为 原名_to2022.ztl；\n"
-         "也可以指定一个输出文件夹，或顺带打包 .goz。\n\n"
-         "「强制转换」只在你清楚风险时使用：输出可能无法打开。",
-         "convert"),
-        ("第 3 步 · 开始转换",
-         "点击右下角「开始转换」，进度条显示整体进度。\n\n"
-         "完成后：绿色 ✓ 表示成功，双击该行可在资源管理器中定位文件；\n"
-         "黄 / 红色表示未转换，选中可查看原因，「运行日志」里有完整记录。\n\n"
-         "随时可以点右上角「？ 使用引导」再看一遍。",
-         "convert"),
-    )
+    @property
+    def ONBOARD_STEPS(self):
+        return tuple((tr(f"onb_t{i}"), tr(f"onb_b{i}"), None if i == 0 else "convert") for i in range(4))
 
     def show_onboarding(self):
         T = self.T
@@ -1515,11 +1523,11 @@ class ZBridgeApp:
         self.show_page("convert")
         win = tk.Toplevel(self.root)
         self._onb = win
-        win.title("使用引导")
+        win.title(tr("onb_title"))
         win.configure(bg=T.SURFACE)
         win.transient(self.root)
         win.resizable(False, False)
-        W, H = self.px(560), self.px(430)
+        W, H = self.px(600 if get_lang() == "zh" else 640), self.px(450)
         self.root.update_idletasks()
         x = self.root.winfo_rootx() + (self.root.winfo_width() - W) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - H) // 2
@@ -1547,11 +1555,11 @@ class ZBridgeApp:
         dot_lbls = [tk.Label(dots, text="●", bg=T.SIDEBAR, font=self.font(9)) for _ in self.ONBOARD_STEPS]
         for d in dot_lbls:
             d.pack(side="left", padx=self.px(2))
-        b_next = self.button(foot, "下一步", None, size=10, padx=18, pady=5)
+        b_next = self.button(foot, tr("btn_next"), None, size=10, padx=18, pady=5)
         b_next.pack(side="right")
-        b_prev = self.button(foot, "上一步", None, kind="ghost", size=10, padx=14, pady=5)
+        b_prev = self.button(foot, tr("btn_prev"), None, kind="ghost", size=10, padx=14, pady=5)
         b_prev.pack(side="right", padx=self.px(8))
-        b_skip = self.button(foot, "跳过", None, kind="link", color=T.MUTED, size=9, padx=6, pady=5)
+        b_skip = self.button(foot, tr("btn_skip"), None, kind="link", color=T.MUTED, size=9, padx=6, pady=5)
         b_skip.pack(side="right")
 
         step = {"i": 0}
@@ -1572,7 +1580,7 @@ class ZBridgeApp:
             for k, d in enumerate(dot_lbls):
                 d.configure(fg=T.TEAL if k == i else T.BORDER)
             last = i == len(self.ONBOARD_STEPS) - 1
-            b_next.configure(text="开始使用" if last else "下一步")
+            b_next.configure(text=tr("btn_start_use") if last else tr("btn_next"))
             b_prev.configure(state="normal" if i else "disabled")
             self._coach(i)
 
@@ -1618,7 +1626,7 @@ class ZBridgeApp:
         self.state = st
         text, col = STATE_META.get(st, (st, self.T.MUTED))
         self.state_dot.configure(fg=col)
-        self.state_text.configure(text=text, fg=col if st != "empty" else self.T.SUB)
+        self.state_text.configure(text=tr(text), fg=col if st != "empty" else self.T.SUB)
         self.progress.configure(style="Z.Horizontal.TProgressbar")
 
     def flash(self, msg, ms=3500):
@@ -1639,8 +1647,96 @@ class ZBridgeApp:
             pass
         self.settings.save()
 
+    # ------------------------------------------------------------------ 语言
+    def _apply_font(self):
+        """按当前语言挑一个系统里有的界面字体。"""
+        try:
+            import tkinter.font as tkfont
+            have = set(tkfont.families(self.root))
+        except Exception:
+            have = set()
+        for fam in FONTS.get(get_lang(), ()):
+            if fam in have:
+                self.T.FONT = fam
+                return
+        self.T.FONT = "Microsoft YaHei UI"
+
+    def set_language(self, code):
+        """切换界面语言：保存设置后就地重建界面，保留文件列表、转换结果和日志。"""
+        if code == get_lang():
+            return
+        if self.worker:
+            self.var_lang.set(dict(LANGS)[get_lang()])
+            self.flash(tr("lang_busy"))
+            return
+        self._persist()
+        self.settings["lang"] = code
+        self.settings.save()
+        snap = {
+            "files": list(self.files.values()),
+            "log": self.log_box.get("1.0", "end-1c"),
+            "jump": self.jump_log.get("1.0", "end-1c"),
+            "page": self.current_page,
+            "state": self.state,
+            "progress": self.progress["value"],
+            "force": self.var_force.get(),
+            "dst": self.var_dst.get(),
+            "lab_sel": {k: v.get() for k, v in self.jump_vars.items()},
+            "cur": self.var_cur.get(), "tgt": self.var_tgt.get(),
+            "badge": self.nav_items["log"][4]["text"].strip(),
+        }
+        onb_open = bool(getattr(self, "_onb", None) and self._onb.winfo_exists())
+        if onb_open:
+            try:
+                self._onb.grab_release()
+                self._onb.destroy()
+            except tk.TclError:
+                pass
+        self._coached = []
+        set_lang(code)
+        self._apply_font()
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.pages, self.nav_items, self.files = {}, {}, {}
+        self.root.title(tr("win_title"))
+        self._style()
+        self._build()
+        # 恢复状态
+        self.var_force.set(snap["force"])
+        self._pick_target(snap["dst"])
+        for k, v in snap["lab_sel"].items():
+            self.jump_vars[k].set(v)
+        self.var_cur.set(snap["cur"]); self.var_tgt.set(snap["tgt"])
+        for f in snap["files"]:
+            info = inspect_file(f["path"])       # 重新识别，原因/版本文字换成新语言
+            st = f.get("status") or ("ready" if info["convertible"] else "skip")
+            text, tag = ROW_STATUS.get(st, (st, "skip"))
+            iid = self.tree.insert("", "end", values=(os.path.basename(f["path"]), info["ver_text"],
+                                                      human_size(info["size"]), tr(text)), tags=(tag,))
+            self.files[iid] = {"path": f["path"], "info": info, "result": f["result"], "status": st}
+        for box, text in ((self.log_box, snap["log"]), (self.jump_log, snap["jump"])):
+            if text:
+                self._append(box, text + "\n")
+        self.log(tr("lang_switched"))
+        self._set_state(snap["state"])
+        self.progress["value"] = snap["progress"]
+        if self._last_summary:
+            msg, fg, all_ok = self._summary_text()
+            self.btn_go.configure(text=tr("btn_reconvert") if all_ok else tr("btn_retry"))
+            if any(f["result"] and f["result"].get("out") for f in self.files.values()):
+                self.btn_open.pack(side="right", padx=(0, self.px(8)))
+        self._refresh_list_view()
+        if self._last_summary:
+            msg, fg, _ = self._summary_text()
+            self.prog_text.configure(text=msg, fg=fg)
+        if snap["badge"]:
+            self._set_badge("log", snap["badge"])
+        self.show_page(snap["page"])
+        if onb_open:
+            self.root.after(50, self.show_onboarding)
+
     def _on_close(self):
-        if self.worker and not messagebox.askyesno("退出", "还有文件正在转换，确定退出？\n（正在转换的文件会作废，输出位置可能留下一个 .part 临时文件，可直接删除）"):
+        if self.worker and not messagebox.askyesno(tr("mb_quit_t"), tr("mb_quit")):
             return
         self._persist()
         self.root.destroy()
@@ -1801,7 +1897,7 @@ def _cli_convert(args):
         r = convert_file(fp, dst, {"force": force})
         ok += 1 if r["ok"] else 0
         lines.append(f"[{r['state']}] {fp} -> {r.get('out') or '-'} | {r['detail']}")
-    lines.append(f"完成：{ok}/{len(files)} 成功")
+    lines.append(tr("cli_done", ok=ok, n=len(files)))
     text = "\n".join(lines)
     if sys.stdout is not None:
         try:
@@ -1833,6 +1929,10 @@ def main():
             _, report, _ = verify_all_jumps()
             print(report)
             sys.exit(0)
+        try:
+            set_lang(Settings()["lang"])
+        except Exception:
+            pass
         sys.exit(_cli_convert(args[1:]))
 
     # 其余参数视为要打开的文件 / 文件夹（把 .ztl 拖到 exe 或桌面快捷方式上即走这里）

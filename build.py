@@ -92,6 +92,7 @@ def main():
         "--specpath", BUILD,
         "--paths", SRC_DIR,
         "--hidden-import", "ztl2022",
+        "--hidden-import", "zb_i18n",
         "--add-data", os.path.join(SRC_DIR, "template2022.bin") + sep + ".",
         "--add-data", os.path.join(ASSETS, "zbridge.ico") + sep + "assets",
         "--add-data", os.path.join(ASSETS, "zbridge.png") + sep + "assets",

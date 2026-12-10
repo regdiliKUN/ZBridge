@@ -5,6 +5,9 @@
 A desktop tool that converts ZBrush `.ztl` project files between ZBrush versions and exports to GoZ in one click.
 It ships with 20 version nodes and supports **non-linear version jumps** (any version can go directly to any other version in the set).
 
+> **v1.4.0 (2026-12-10)**: the interface is now available in Simplified Chinese / English / Japanese. It follows the system language by default and can be switched any time from the 🌐 drop-down at the top right (the choice is remembered);
+> the file list, conversion results and log are kept when switching.
+>
 > **v1.3.0 (2026-12-10)**: brand-new interface (file list with automatic version detection, usage guide, remembered settings).
 > Fixes the crash when dragging a .ztl into the window, plus several stability problems such as locked output files and conversions hanging on errors.
 >
@@ -37,12 +40,13 @@ It ships with 20 version nodes and supports **non-linear version jumps** (any ve
 - **Full state machine**: empty / in progress / failed / major-version incompatible
 - **Safety gate**: unverified cross-generation paths are always blocked — **files are never silently corrupted**; only ticking "Force" lets them through
 - **Non-destructive output**: writes `originalname_to<version>.ztl` and leaves the original untouched
+- **Interface language**: 简体中文 / English / 日本語. On first start it follows the system language (Chinese → Chinese, Japanese → Japanese, anything else → English); switch with the 🌐 drop-down at the top right. The choice is stored in the `lang` field of `zbridge_settings.json` (`auto` = follow system). Command-line `--convert` messages use the same language; the `--report` / `--selftest` reports stay in Chinese
 
 ## Quick start
 
 ### Option 1: portable package (recommended, no Python needed)
 
-Download `ZBridge_Portable_v1.3.0_win64.zip` from [Releases](../../releases/latest), unzip it and double-click **`ZBridge.exe`**.
+Download `ZBridge_Portable_v1.4.0_win64.zip` from [Releases](../../releases/latest), unzip it and double-click **`ZBridge.exe`**.
 The folder is self-contained; copy it to any machine or USB stick and run it with no external dependencies.
 
 ### Option 2: run from source
@@ -90,6 +94,7 @@ no architectural change is needed. Start with the 38 "adjacent one generation" e
 
 ```
 src/zbridge.py               main program (engine + GUI, no third-party dependencies)
+src/zb_i18n.py               interface language table (Simplified Chinese / English / Japanese)
 tools/test_fidelity.py       modular fidelity test suite (43 assertions)
 tools/audit_378.py           audit of each of the 378 unverified version pairs
 tools/create_shortcut.py     create a desktop shortcut to the exe in the package
