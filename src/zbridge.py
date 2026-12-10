@@ -43,7 +43,7 @@ from pathlib import Path
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from zb_i18n import tr, set_lang, get_lang, LANGS, FONTS  # noqa: E402
+from zb_i18n import tr, set_lang, get_lang, LANGS, FONTS, Msg, again, engine_error  # noqa: E402
 
 # ======================================================================
 # 1. 版本注册表（单一真相源 / single source of truth）
@@ -214,11 +214,11 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
     res["method"] = "binary"
     if fmt != ztl2022.FMT_2025:
         res["state"] = "major_incompatible"
-        res["detail"] = tr("real_src_unsupported", ver=ver, fmt=fmt)
+        res["detail"] = Msg("real_src_unsupported", ver=ver, fmt=fmt)
         return res
     if dst_id not in REAL_TARGETS:
         res["state"] = "major_incompatible"
-        res["detail"] = tr("real_dst_unsupported", dst=dst_id)
+        res["detail"] = Msg("real_dst_unsupported", dst=dst_id)
         return res
     tmpl = ztl2022.Template.from_bin(_resource("template2022.bin"))
     out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
@@ -227,27 +227,33 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
                                progress=opts.get("progress"))
     except ztl2022.Unverified as e:
         res["state"] = "major_incompatible"
-        msg = str(e)
-        try:      # 用引擎附带的结构信息重新组织成当前界面语言
+        try:      # 用引擎附带的结构信息重新组织成多语言消息
             unv = e.info["unverified"]
             ks = sorted({k for _, k in unv}, key=str)
-            msg = tr("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(unv))
+            msg = Msg("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(unv))
         except Exception:
-            pass
-        res["detail"] = tr("unverified_hint", e=msg)
+            msg = engine_error(e)
+        res["detail"] = Msg("unverified_hint", e=msg)
         return res
     except ztl2022.ConvertError as e:
-        res["state"] = "failure"; res["detail"] = tr("convert_failed", e=e); return res
+        res["state"] = "failure"; res["detail"] = Msg("convert_failed", e=engine_error(e)); return res
     res["out"] = out_path
     res["ok"] = True
     res["state"] = "done"
     res["replacements"] = info["meshes"]
-    note = "" if not info["unverified"] else tr("note_forced")
+    notes = []
+    if info["unverified"]:
+        notes.append(Msg("note_forced"))
     if info.get("dropped_features"):
-        note += tr("note_dropped", n=info["dropped_features"])
-    src_note = "" if src_id == "2025" else tr("note_src", ver=ver)
-    res["detail"] = tr("real_done", meshes=info["meshes"], palettes=info["palettes"],
-                       name=Path(out_path).name, note=note + src_note).strip()
+        notes.append(Msg("note_dropped", n=info["dropped_features"]))
+    if src_id != "2025":
+        notes.append(Msg("note_src", ver=ver))
+    detail = Msg("real_done", meshes=info["meshes"], palettes=info["palettes"], name=Path(out_path).name)
+    if notes:
+        detail = detail + " "
+        for m in notes:
+            detail = detail + m
+    res["detail"] = detail
     return res
 
 
@@ -261,7 +267,7 @@ def convert_file(src_path, dst_id, opts=None):
            "detail": "", "out": None, "replacements": 0, "method": None}
     try:
         if not os.path.isfile(src_path):
-            res["state"] = "failure"; res["detail"] = tr("src_missing"); return res
+            res["state"] = "failure"; res["detail"] = Msg("src_missing"); return res
         import ztl2022
         fmt, ver = ztl2022.file_format(src_path)
         if fmt is not None:
@@ -270,27 +276,27 @@ def convert_file(src_path, dst_id, opts=None):
             data = f.read()
         src_id = detect_version(data)
         if src_id is None:
-            res["state"] = "failure"; res["detail"] = tr("unknown_version"); return res
+            res["state"] = "failure"; res["detail"] = Msg("unknown_version"); return res
         res["src_id"] = src_id
         if src_id == dst_id:
-            res["state"] = "empty"; res["detail"] = tr("same_version"); return res
+            res["state"] = "empty"; res["detail"] = Msg("same_version"); return res
 
         markers, method, verified = collect_markers(src_id, dst_id)
         res["method"] = method
         if not markers and method != "identity":
             res["state"] = "major_incompatible"
-            res["detail"] = tr("no_markers", src=src_id, dst=dst_id)
+            res["detail"] = Msg("no_markers", src=src_id, dst=dst_id)
             return res
         if not verified and not opts.get("force"):
             res["state"] = "major_incompatible"
-            res["detail"] = tr("unverified_path", src=src_id, dst=dst_id)
+            res["detail"] = Msg("unverified_path", src=src_id, dst=dst_id)
             return res
 
         new_data, repl = apply_markers(data, markers)
         res["replacements"] = repl
         if repl == 0 and not opts.get("force"):
             res["state"] = "major_incompatible"
-            res["detail"] = tr("no_match")
+            res["detail"] = Msg("no_match")
             return res
 
         out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
@@ -299,12 +305,12 @@ def convert_file(src_path, dst_id, opts=None):
         res["out"] = out_path
         res["ok"] = True
         res["state"] = "done"
-        res["detail"] = tr("rewrote", n=repl, method=method, name=Path(out_path).name)
+        res["detail"] = Msg("rewrote", n=repl, method=method, name=Path(out_path).name)
         if not opts.get("no_verify") and not verified:
-            res["detail"] += tr("rewrote_unverified")
+            res["detail"] += Msg("rewrote_unverified")
         return res
     except Exception as e:
-        res["state"] = "failure"; res["detail"] = tr("exception", e=e); return res
+        res["state"] = "failure"; res["detail"] = Msg("exception", e=str(e)); return res
 
 
 def export_goz(converted_path, dst_id):
@@ -320,9 +326,9 @@ def export_goz(converted_path, dst_id):
                        f"target_version={dst_id}\n"
                        f"source={Path(converted_path).name}\n"
                        f"generated={datetime.now().isoformat()}\n")
-        return {"ok": True, "out": goz_path, "detail": tr("goz_done", name=Path(goz_path).name)}
+        return {"ok": True, "out": goz_path, "detail": Msg("goz_done", name=Path(goz_path).name)}
     except Exception as e:
-        return {"ok": False, "out": None, "detail": tr("goz_fail", e=e)}
+        return {"ok": False, "out": None, "detail": Msg("goz_fail", e=str(e))}
 
 
 def max_span_report():
@@ -331,21 +337,16 @@ def max_span_report():
     consecutive = nodes - 1
     verified_pairs = [f"{k[0]}->{k[1]}" for k in DIRECT_MARKERS]
     lines = [
-        "【ZBridge 跨代能力报告】",
-        f"注册表版本节点数（代数层级）: {nodes}",
-        f"架构理论最大连续跨度（节点数-1）: {consecutive} 代",
-        f"已验证直跳路径: {', '.join(verified_pairs) if verified_pairs else '无'}",
+        tr("rep_title"),
+        tr("rep_nodes", n=nodes),
+        tr("rep_span", n=consecutive),
+        tr("rep_verified", pairs=", ".join(verified_pairs) if verified_pairs else tr("rep_none")),
         "",
-        "层级关联方式（transfer logic）:",
-        "  1) 每一代 ZBrush 版本 = 谱系节点；版本注册表为单一真相源。",
-        "  2) 相邻两代之间的'边'只改写那一代专属的字节标记（REV / REC / 头串）。",
-        "  3) 多级跨越 = 边链：source -> ... -> target，每跳仅改写一代标记，顺序流式落地。",
-        "  4) 集合内任意直接跳转：用户定义子集构成子图，引擎一次性应用该子集所需全部标记，",
-        "     不要求线性、不要求连续，任一节点可直达同集合任意其他节点。",
-        "  5) 未验证跨代链路被状态机拦截（major_incompatible），不静默写坏文件。",
+        tr("rep_logic"),
+        tr("rep_1"), tr("rep_2"), tr("rep_3"), tr("rep_4"), tr("rep_4b"), tr("rep_5"),
         "",
-        "逼近上限说明：架构层面横跨全部已登记版本（最大连续 19 代）已就绪；",
-        "真实安全跨度随每代标记的验证逐步解锁，开发者可在 BY_ID / DIRECT_MARKERS 中直接扩充。",
+        tr("rep_lim"),
+        tr("rep_lim2"),
     ]
     return "\n".join(lines)
 
@@ -353,7 +354,7 @@ def max_span_report():
 # ======================================================================
 # 3. GUI（Tkinter，零外部依赖，保证 exe 自包含）
 # ======================================================================
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_ID = "ZBridge.Desktop.1"
 
 
@@ -440,6 +441,33 @@ def inspect_file(path):
         info["convertible"] = False
         info["reason"] = tr("header_bad", e=e)
     return info
+
+
+def _work_area():
+    """主显示器可用区域（去掉任务栏）→ (left, top, right, bottom)；拿不到时返回 None。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rc = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rc), 0):   # SPI_GETWORKAREA
+            return rc.left, rc.top, rc.right, rc.bottom
+    except Exception:
+        pass
+    return None
+
+
+def _default_geometry(w, h):
+    """首次启动：窗口不超过可用区域并居中，避免状态栏被任务栏压住（高缩放屏常见）。"""
+    wa = _work_area()
+    if not wa:
+        return f"{w}x{h}"
+    l, t, r, b = wa
+    frame = 40                                   # 标题栏 + 边框的大致高度
+    w = min(w, r - l - 16)
+    h = min(h, b - t - frame - 16)
+    return f"{w}x{h}+{l + (r - l - w) // 2}+{t + max(0, (b - t - h - frame) // 2)}"
 
 
 def _visible_geometry(geo):
@@ -606,6 +634,8 @@ class ZBridgeApp:
         self.pages = {}
         self.nav_items = {}
         self._last_summary = None
+        self._log_entries = []
+        self._lab_entries = []
         set_lang(self.settings["lang"])
         self._apply_font()
 
@@ -613,12 +643,12 @@ class ZBridgeApp:
         root.configure(bg=self.T.BG)
         root.minsize(self.px(900), self.px(620))
         geo = _visible_geometry(self.settings["geometry"])
-        root.geometry(geo if geo else f"{self.px(1060)}x{self.px(720)}")
+        root.geometry(geo if geo else _default_geometry(self.px(1060), self.px(720)))
         self._load_images()
         self._style()
         self._build()
         self._set_state("empty")
-        self.log(tr("started", v=APP_VERSION))
+        self.log(Msg("started", v=APP_VERSION))
         root.protocol("WM_DELETE_WINDOW", self._on_close)
         root.after(60, self._poll_events)
 
@@ -1083,7 +1113,7 @@ class ZBridgeApp:
         if paths and not found:
             self.flash(tr("no_ztl_found"))
         elif added:
-            self.log(tr("added_n", n=added))
+            self.log(Msg("added_n", n=added))
             if self.state not in ("empty", "in_progress"):
                 self._set_state("empty")
         self._refresh_list_view()
@@ -1116,9 +1146,9 @@ class ZBridgeApp:
             return
         r = f["result"]
         if r:
-            txt = r["detail"]
+            txt = again(r["detail"])
             if r.get("goz"):
-                txt += "  " + r["goz"]
+                txt += "  " + again(r["goz"])
             fg = {"done": self.T.GREEN}.get(r["state"], self.T.ORANGE)
             if r.get("out"):
                 txt += tr("dbl_click_hint")
@@ -1188,7 +1218,7 @@ class ZBridgeApp:
         self.progress["value"] = 0
         self._set_state("in_progress")
         self._last_summary = None
-        self.log(tr("log_start", n=len(jobs), dst=dst) + (tr("log_with_goz") if goz else ""))
+        self.log(Msg("log_start", n=len(jobs), dst=dst) + (Msg("log_with_goz") if goz else ""))
         self.worker = threading.Thread(target=self._work, args=(jobs, dst, opts, goz), daemon=True)
         self.worker.start()
         self.btn_go.pack_forget()
@@ -1216,7 +1246,7 @@ class ZBridgeApp:
                         r["goz"] = g["detail"]
                 except Exception as e:
                     r = {"src": path, "dst": dst, "ok": False, "state": "failure",
-                         "detail": tr("exception", e=e), "out": None}
+                         "detail": Msg("exception", e=str(e)), "out": None}
                 if r["ok"]:
                     stats["ok"] += 1
                 elif r["state"] == "major_incompatible":
@@ -1249,7 +1279,10 @@ class ZBridgeApp:
                         self._row_status(iid, st)
                         if r:
                             name = os.path.basename(self.files[iid]["path"])
-                            self.log(f"{name}：{r['detail']}" + (f"  {r['goz']}" if r.get("goz") else ""),
+                            m = Msg("name_detail", name=name, d=r["detail"])
+                            if r.get("goz"):
+                                m = m + "  " + r["goz"]
+                            self.log(m,
                                      "ok" if r["ok"] else "err")
                         if self.tree.selection() and self.tree.selection()[0] == iid:
                             self._on_select()
@@ -1258,12 +1291,12 @@ class ZBridgeApp:
                 elif kind == "drop":
                     self.add_files(ev[1])
                 elif kind == "lab":
-                    self._append(self.jump_log, ev[1], ev[2])
+                    self._lab(ev[1], ev[2])
         except queue.Empty:
             pass
         except Exception as e:      # 单个事件出错不能让轮询停掉
             try:
-                self.log(tr("event_error", e=e), "err")
+                self.log(Msg("event_error", e=str(e)), "err")
             except Exception:
                 pass
         finally:
@@ -1284,7 +1317,7 @@ class ZBridgeApp:
         self._last_summary = (stats, n, st)
         summary, fg, _ = self._summary_text()
         self.prog_text.configure(text=summary, fg=fg)
-        self.log(summary, "ok" if st == "done" else "err")
+        self.log(self._summary_msg(), "ok" if st == "done" else "err")
         if bad:
             self._set_badge("log", str(bad))
         self.btn_stop.pack_forget()
@@ -1302,16 +1335,17 @@ class ZBridgeApp:
         """按当前语言生成上次转换的汇总文字 → (text, color, all_ok)。"""
         stats, n, st = self._last_summary
         ok, bad = stats["ok"], stats["fail"] + stats["incompat"]
-        parts = [tr("sum_ok", n=ok)]
-        if stats["incompat"]:
-            parts.append(tr("sum_incompat", n=stats["incompat"]))
-        if stats["fail"]:
-            parts.append(tr("sum_fail", n=stats["fail"]))
-        if stats["cancel"]:
-            parts.append(tr("sum_skip", n=stats["cancel"]))
-        text = tr("summary", parts=tr("sum_sep").join(parts), n=n) + (tr("sum_see_why") if bad else "")
+        text = self._summary_msg() + (tr("sum_see_why") if bad else "")
         fg = self.T.GREEN if st == "done" else self.T.YELLOW if ok else self.T.RED
         return text, fg, ok == n
+
+    def _summary_msg(self):
+        stats, n, st = self._last_summary
+        parts = Msg("sum_ok", n=stats["ok"])
+        for key, k in (("sum_incompat", "incompat"), ("sum_fail", "fail"), ("sum_skip", "cancel")):
+            if stats[k]:
+                parts = parts + Msg("sum_sep") + Msg(key, n=stats[k])
+        return Msg("summary", parts=parts, n=n)
 
     def cancel_convert(self):
         if self.worker:
@@ -1419,22 +1453,22 @@ class ZBridgeApp:
         else:
             tgt = self.var_tgt.get()
         if cur == tgt:
-            self._append(self.jump_log, tr("lab_same", cur=cur))
+            self._lab(Msg("lab_same", cur=cur))
             return
         if tgt not in active or cur not in active:
-            self._append(self.jump_log, tr("lab_not_in", cur=cur, tgt=tgt), "err")
+            self._lab(Msg("lab_not_in", cur=cur, tgt=tgt), "err")
             return
         markers, method, verified = collect_markers(cur, tgt)
-        self._append(self.jump_log, tr("lab_plan", cur=cur, tgt=tgt, method=method, n=len(markers),
-                                       v=tr("verified") if verified else tr("unverified")),
-                     "ok" if verified else "err")
+        self._lab(Msg("lab_plan", cur=cur, tgt=tgt, method=method, n=len(markers),
+                      v=Msg("verified") if verified else Msg("unverified")),
+                  "ok" if verified else "err")
         first = next((f["path"] for f in self.files.values()), None)
         if mode != "plan" and first:
             opts = {"force": self.var_force.get()}
 
             def run():   # 后台线程：不碰 tkinter，结果交给 _poll_events 显示
                 r = convert_file(first, tgt, opts)
-                self.events.put(("lab", tr("lab_run", name=os.path.basename(first), tgt=tgt, d=r['detail']),
+                self.events.put(("lab", Msg("lab_run", name=os.path.basename(first), tgt=tgt, d=r['detail']),
                                  "ok" if r["ok"] else "err"))
             threading.Thread(target=run, daemon=True).start()
 
@@ -1450,10 +1484,19 @@ class ZBridgeApp:
         self.log_box = self._textbox(c, height=20)
 
     def log(self, msg, tag=None):
+        """msg 用 Msg 时，切换语言后会按新语言重绘。"""
         ts = datetime.now().strftime("%H:%M:%S")
+        self._log_entries.append((ts, msg, tag))
         if hasattr(self, "log_box"):
-            self._append(self.log_box, f"{ts}  ", "ts")
-            self._append(self.log_box, msg + "\n", tag)
+            self._write_log(ts, msg, tag)
+
+    def _write_log(self, ts, msg, tag):
+        self._append(self.log_box, f"{ts}  ", "ts")
+        self._append(self.log_box, again(msg) + "\n", tag)
+
+    def _lab(self, msg, tag=None):
+        self._lab_entries.append((msg, tag))
+        self._append(self.jump_log, again(msg), tag)
 
     def _copy_log(self):
         self.root.clipboard_clear()
@@ -1473,6 +1516,7 @@ class ZBridgeApp:
                 messagebox.showerror(tr("dlg_save_log"), tr("save_failed", e=e.strerror or e))
 
     def _clear_log(self):
+        self._log_entries.clear()
         self.log_box.configure(state="normal")
         self.log_box.delete("1.0", "end")
         self.log_box.configure(state="disabled")
@@ -1503,10 +1547,7 @@ class ZBridgeApp:
         c2 = self.card(page, tr("card_cli"), fill="both", expand=True)
         txt = self._textbox(c2, height=8)
         self._append(txt, tr("cli_help", path=self.settings.path))
-        if get_lang() == "zh":       # 能力报告（CLI 输出）只有中文
-            self._append(txt, max_span_report() + "\n")
-        else:
-            self._append(txt, tr("report_cli_only"))
+        self._append(txt, max_span_report() + "\n")
         self._append(txt, tr("credit"), "ts")
         txt.see("1.0")
 
@@ -1674,8 +1715,6 @@ class ZBridgeApp:
         self.settings.save()
         snap = {
             "files": list(self.files.values()),
-            "log": self.log_box.get("1.0", "end-1c"),
-            "jump": self.jump_log.get("1.0", "end-1c"),
             "page": self.current_page,
             "state": self.state,
             "progress": self.progress["value"],
@@ -1714,10 +1753,11 @@ class ZBridgeApp:
             iid = self.tree.insert("", "end", values=(os.path.basename(f["path"]), info["ver_text"],
                                                       human_size(info["size"]), tr(text)), tags=(tag,))
             self.files[iid] = {"path": f["path"], "info": info, "result": f["result"], "status": st}
-        for box, text in ((self.log_box, snap["log"]), (self.jump_log, snap["jump"])):
-            if text:
-                self._append(box, text + "\n")
-        self.log(tr("lang_switched"))
+        for ts, m, tag in self._log_entries:
+            self._write_log(ts, m, tag)
+        for m, tag in self._lab_entries:
+            self._append(self.jump_log, again(m), tag)
+        self.log(Msg("lang_switched_to", name=dict(LANGS)[code]))
         self._set_state(snap["state"])
         self.progress["value"] = snap["progress"]
         if self._last_summary:
@@ -1762,19 +1802,17 @@ def _enable_hidpi():
 
 def _selftest():
     """无界面自检：验证冻结后的 exe 引擎可用（含检测/转换/报告）。"""
-    print("[self-test] 版本注册表节点数:", len(VERSIONS))
+    print(tr("selftest_nodes", n=len(VERSIONS)))
     data = b"HEADER ZBrush 2025 REV 1009 REC92 mesh REV 1009 end"
     open("_selftest.ztl", "wb").write(data)
     r = convert_file("_selftest.ztl", "2022", {})
-    print("[self-test] 2025->2022:", r["state"], "replacements=", r["replacements"],
-          "out=", r["out"])
+    print(tr("selftest_conv", st=r["state"], n=r["replacements"], out=r["out"]))
     if r["ok"]:
         got = open(r["out"], "rb").read()
-        print("[self-test] 已落地 REV 1008:", b"REV 1008" in got,
-              "| 无 2025 残留:", b"Brush 2025" not in got)
+        print(tr("selftest_check", a=b"REV 1008" in got, b=b"Brush 2025" not in got))
     r2 = convert_file("_selftest.ztl", "2018", {})
-    print("[self-test] 2025->2018(未验证) 状态:", r2["state"], "(应被拦截为 major_incompatible)")
-    print("[self-test] ---- 能力报告 ----")
+    print(tr("selftest_block", st=r2["state"]))
+    print(tr("selftest_report"))
     print(max_span_report())
     for f in ("_selftest.ztl", r.get("out") or ""):
         if f and os.path.isfile(f):
@@ -1827,16 +1865,16 @@ def verify_all_jumps(workdir=None):
     inconsistent = [(s, d) for (s, d), v in matrix.items()
                     if s != d and not v["consistent"]]
     lines = []
-    lines.append("【ZBridge 全量跳转验证矩阵】")
-    lines.append(f"版本节点数: {n}  |  有序版本对总数: {n*n}  |  非自环对: {n*n - n}")
-    lines.append(f"ZBrush 保真度已验证(直跳): {len(verified_pairs)} 对 -> "
-                 f"{', '.join(f'{s}->{d}' for s,d in verified_pairs) or '无'}")
-    lines.append(f"未验证(安全闸门拦截, 需 --force): {len(intercept_pairs)} 对")
-    lines.append(f"强制改写后回读不一致(逻辑缺陷): {len(inconsistent)} 对"
-                 f"{'  <-- 需排查!' if inconsistent else '  (all consistent [OK])'}")
+    lines.append(tr("va_title"))
+    lines.append(tr("va_counts", n=n, nn=n * n, pairs=n * n - n))
+    lines.append(tr("va_verified", k=len(verified_pairs),
+                    pairs=", ".join(f"{s}->{d}" for s, d in verified_pairs) or tr("rep_none")))
+    lines.append(tr("va_blocked", k=len(intercept_pairs)))
+    lines.append(tr("va_bad", k=len(inconsistent),
+                    tail=tr("va_check") if inconsistent else "  (all consistent [OK])"))
     lines.append("")
     # 网格图：行=源, 列=目标
-    lines.append("符号: . 自身  V 已验证直跳  ! 未验证(拦截/强制可跑)  ? 异常")
+    lines.append(tr("va_legend"))
     header = "src\\dst " + "".join(f"{d:>4}" for d in ORDER)
     lines.append(header)
     for s in ORDER:
@@ -1850,7 +1888,7 @@ def verify_all_jumps(workdir=None):
                 row.append(sym)
         lines.append(f"{s:>7}" + "".join(row))
     lines.append("")
-    lines.append("逐对明细(method / 回读一致 / 改写处数)：")
+    lines.append(tr("va_detail"))
     for s in ORDER:
         for d in ORDER:
             if s == d:
@@ -1919,6 +1957,10 @@ def main():
                 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
+        try:
+            set_lang(Settings()["lang"])
+        except Exception:
+            pass
         if args[0] in ("--report", "-r"):
             print(max_span_report())
             return
@@ -1929,10 +1971,6 @@ def main():
             _, report, _ = verify_all_jumps()
             print(report)
             sys.exit(0)
-        try:
-            set_lang(Settings()["lang"])
-        except Exception:
-            pass
         sys.exit(_cli_convert(args[1:]))
 
     # 其余参数视为要打开的文件 / 文件夹（把 .ztl 拖到 exe 或桌面快捷方式上即走这里）

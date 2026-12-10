@@ -56,6 +56,90 @@ def tr(key, **kw):
     return s
 
 
+class Msg(str):
+    """可重绘的多语言消息：本身就是当前语言渲染好的字符串（与旧代码完全兼容），
+    同时记住 key 和参数，切换语言后用 .again() 按新语言重新生成。
+    参数值也可以是 Msg（嵌套消息会一起重绘）。用 + 拼接仍得到 Msg。"""
+
+    def __new__(cls, key=None, _parts=None, **kw):
+        parts = list(_parts) if _parts is not None else [(key, kw)]
+        obj = str.__new__(cls, _render(parts))
+        obj.parts = parts
+        return obj
+
+    @classmethod
+    def raw(cls, text):
+        return cls(_parts=[(None, {"s": str(text)})])
+
+    def again(self):
+        return Msg(_parts=self.parts)
+
+    def __add__(self, other):
+        if not isinstance(other, str):
+            return NotImplemented
+        return Msg(_parts=self.parts + _as_parts(other))
+
+    def __radd__(self, other):
+        if not isinstance(other, str):
+            return NotImplemented
+        return Msg(_parts=_as_parts(other) + self.parts)
+
+
+def _as_parts(x):
+    return list(x.parts) if isinstance(x, Msg) else [(None, {"s": str(x)})]
+
+
+def _render(parts):
+    out = []
+    for key, kw in parts:
+        if key is None:
+            out.append(kw["s"])
+        else:
+            out.append(tr(key, **{k: (v.again() if isinstance(v, Msg) else v) for k, v in kw.items()}))
+    return "".join(out)
+
+
+def again(x):
+    """Msg 按当前语言重绘；普通字符串原样返回。"""
+    return x.again() if isinstance(x, Msg) else x
+
+
+# ztl2022.py（转换引擎，不改动）抛出的中文报错 → 多语言。正则按原文写，未命中的原样显示。
+import re as _re  # noqa: E402
+ENGINE_ERRORS = [
+    (r"template is not a 2022-format file", "err_template"),
+    (r"不是 ZBrush 2025 及以后版本保存的 ZTL（格式号不是 1009）", "err_not_2025"),
+    (r"文件顶层结构异常：(?P<d>.*)", "err_top"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 缺少结束标记", "err_mesh_noend"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 的 0x16C 字段不符合预期：(?P<hex>.*)", "err_mesh_16c"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 找不到附属数据块", "err_mesh_noaux"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 含无法识别的嵌套结构", "err_mesh_nested"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 附属数据前缺少标志字节", "err_mesh_noflag"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 尾部字段非零", "err_mesh_tail"),
+    (r"网格块 @(?P<at>[0-9a-f]+) 标志区非零", "err_mesh_flags"),
+    (r"没有找到网格数据块", "err_no_mesh"),
+    (r"输出文件不能覆盖源文件", "err_overwrite_src"),
+    (r"工具面板块 @(?P<at>[0-9a-f]+) 缺少结束标记", "err_pal_noend"),
+    (r"改写区域重叠 @(?P<a>[0-9a-f]+)/@(?P<b>[0-9a-f]+)", "err_overlap"),
+    (r"无法写入输出文件 (?P<name>.+?)（可能正被 ZBrush 或其他程序占用，或为只读）：(?P<e>.*)", "err_write"),
+    (r"校验失败：文件头", "err_chk_head"),
+    (r"校验失败：顶层块未对齐到文件末尾", "err_chk_align"),
+    (r"校验失败：仍有 2025 格式网格块", "err_chk_left"),
+    (r"校验失败：数据块数量 (?P<a>\d+) -> (?P<b>\d+)，面板块 (?P<c>\d+) -> (?P<d>\d+)", "err_chk_count"),
+    (r"文件含尚未在 ZBrush 2022 中验证过的网格结构 (?P<kinds>.*)（共 (?P<n>\d+) 处），为避免写出 ZBrush 无法打开的文件，已停止。",
+     "unverified_struct"),
+]
+
+
+def engine_error(text):
+    text = str(text)
+    for pat, key in ENGINE_ERRORS:
+        m = _re.fullmatch(pat, text, _re.S)
+        if m:
+            return Msg(key, **m.groupdict())
+    return Msg.raw(text)
+
+
 # 每种语言推荐的界面字体（按顺序取第一个系统里有的）
 FONTS = {
     "zh": ("Microsoft YaHei UI", "Microsoft YaHei", "SimHei"),
@@ -103,15 +187,15 @@ S = {
         "ja": "［ソースは {ver}、2025 のルールで変換］",
     },
     "real_done": {
-        "zh": "已转换 {meshes} 个网格块、{palettes} 个工具面板参数块，Stager 阶段随网格数据一起保留。输出：{name} {note}",
-        "en": "Converted {meshes} mesh block(s) and {palettes} tool palette block(s); Stager states kept with the mesh data. Output: {name} {note}",
-        "ja": "メッシュブロック {meshes} 個、ツールパレットブロック {palettes} 個を変換しました。Stager の状態はメッシュデータと一緒に保持されます。出力：{name} {note}",
+        "zh": "已转换 {meshes} 个网格块、{palettes} 个工具面板参数块，Stager 阶段随网格数据一起保留。输出：{name}",
+        "en": "Converted {meshes} mesh block(s) and {palettes} tool palette block(s); Stager stages are kept with the mesh data. Output: {name}",
+        "ja": "メッシュブロック {meshes} 個、ツールパレットブロック {palettes} 個を変換しました。Stager のステージはメッシュデータと一緒に保持されます。出力：{name}",
     },
     "src_missing": {"zh": "源文件不存在", "en": "Source file does not exist", "ja": "ソースファイルが存在しません"},
     "unknown_version": {
         "zh": "无法识别源文件版本（非 ZTL 或未知头）",
         "en": "Can't identify the source version (not a ZTL or unknown header)",
-        "ja": "ソースのバージョンを識別できません（ZTL ではないか、不明なヘッダー）",
+        "ja": "ソースのバージョンを識別できません（ZTL ではないか、未知のヘッダー形式）",
     },
     "same_version": {
         "zh": "源与目标版本相同，无需转换",
@@ -120,13 +204,13 @@ S = {
     },
     "no_markers": {
         "zh": "未注册 {src}->{dst} 的标记，跨代链路缺失",
-        "en": "No markers registered for {src}->{dst}; the cross-version chain is missing",
-        "ja": "{src}->{dst} のマーカーが未登録です（世代間チェーンが欠落）",
+        "en": "No markers registered for {src}->{dst}; the cross-version path is missing",
+        "ja": "{src}->{dst} のマーカーが未登録です（世代間パスが欠落）",
     },
     "unverified_path": {
         "zh": "路径 {src}->{dst} 含未验证跨代标记，强制写出可能损坏文件。勾选'强制'或补全注册表标记后重试。",
-        "en": "Path {src}->{dst} contains unverified markers; forcing it may corrupt the file. Tick 'Force' or complete the registry markers and retry.",
-        "ja": "パス {src}->{dst} には未検証のマーカーが含まれ、強制するとファイルが壊れる可能性があります。「強制」にチェックするか、レジストリのマーカーを補ってから再試行してください。",
+        "en": "Path {src}->{dst} contains unverified markers; forcing it may corrupt the file. Check 'Force' or add the missing markers to the version registry and retry.",
+        "ja": "パス {src}->{dst} には未検証のマーカーが含まれ、強制するとファイルが破損する可能性があります。「強制」にチェックするか、マーカー登録を補ってから再試行してください。",
     },
     "no_match": {
         "zh": "未在任何位置匹配到版本标记，文件可能已损坏或版本识别有误",
@@ -140,13 +224,13 @@ S = {
     },
     "rewrote_unverified": {
         "zh": " ［提醒：含未验证标记，请在目标 ZBrush 中打开校验］",
-        "en": " [Note: contains unverified markers, please open and check in the target ZBrush]",
+        "en": " [Note: contains unverified markers — open and check it in the target ZBrush]",
         "ja": " ［注意：未検証のマーカーを含みます。ターゲットの ZBrush で開いて確認してください］",
     },
-    "exception": {"zh": "异常：{e}", "en": "Error: {e}", "ja": "例外：{e}"},
+    "exception": {"zh": "异常：{e}", "en": "Error: {e}", "ja": "エラー：{e}"},
     "goz_done": {"zh": "GOZ 已导出：{name}", "en": "GOZ exported: {name}", "ja": "GOZ を書き出しました：{name}"},
     "goz_fail": {"zh": "GOZ 导出失败：{e}", "en": "GOZ export failed: {e}", "ja": "GOZ の書き出しに失敗しました：{e}"},
-    "cli_done": {"zh": "完成：{ok}/{n} 成功", "en": "Done: {ok}/{n} succeeded", "ja": "完了：{ok}/{n} 成功"},
+    "cli_done": {"zh": "完成：{ok}/{n} 成功", "en": "Done: {ok}/{n} succeeded", "ja": "完了：{ok}/{n} 件成功"},
 
     # ---------------- 文件识别 ----------------
     "ver_unknown": {"zh": "未知", "en": "Unknown", "ja": "不明"},
@@ -165,11 +249,11 @@ S = {
     "st_empty": {"zh": "就绪", "en": "Ready", "ja": "準備完了"},
     "st_in_progress": {"zh": "转换中", "en": "Converting", "ja": "変換中"},
     "st_done": {"zh": "完成", "en": "Done", "ja": "完了"},
-    "st_partial": {"zh": "部分完成", "en": "Partly done", "ja": "一部完了"},
+    "st_partial": {"zh": "部分完成", "en": "Partially completed", "ja": "一部完了"},
     "st_failure": {"zh": "失败", "en": "Failed", "ja": "失敗"},
     "st_major_incompatible": {"zh": "版本不兼容", "en": "Incompatible", "ja": "バージョン非互換"},
-    "st_cancelled": {"zh": "已中止", "en": "Stopped", "ja": "中止しました"},
-    "row_ready": {"zh": "可转换", "en": "Convertible", "ja": "変換可"},
+    "st_cancelled": {"zh": "已中止", "en": "Stopped", "ja": "中止"},
+    "row_ready": {"zh": "可转换", "en": "Ready to convert", "ja": "変換可能"},
     "row_skip": {"zh": "不支持", "en": "Unsupported", "ja": "非対応"},
     "row_queued": {"zh": "等待中", "en": "Queued", "ja": "待機中"},
     "row_running": {"zh": "转换中…", "en": "Converting…", "ja": "変換中…"},
@@ -186,18 +270,18 @@ S = {
     "btn_guide": {"zh": "？ 使用引导", "en": "? Guide", "ja": "？ ガイド"},
     "lang_label": {"zh": "语言", "en": "Language", "ja": "言語"},
     "nav_convert": {"zh": "转换 ZTL", "en": "Convert ZTL", "ja": "ZTL 変換"},
-    "nav_lab": {"zh": "版本实验室", "en": "Version Lab", "ja": "バージョン実験室"},
+    "nav_lab": {"zh": "版本实验室", "en": "Version Lab", "ja": "バージョンラボ"},
     "nav_log": {"zh": "运行日志", "en": "Log", "ja": "ログ"},
     "nav_about": {"zh": "关于", "en": "About", "ja": "このアプリについて"},
     "side_tip": {
         "zh": "提示：可直接把 .ztl\n文件拖进本窗口",
-        "en": "Tip: you can drag\n.ztl files into\nthis window",
+        "en": "Tip: drag .ztl files\ninto this window",
         "ja": "ヒント：.ztl ファイルを\nこのウィンドウに\nドラッグできます",
     },
     "status_hint": {
         "zh": "源文件不会被修改 · 输出为 原名_to<版本>.ztl",
         "en": "Source files are never modified · output: name_to<version>.ztl",
-        "ja": "元ファイルは変更されません · 出力：元の名前_to<版>.ztl",
+        "ja": "元ファイルは変更されません · 出力：元のファイル名_to<バージョン>.ztl",
     },
 
     # ---------------- 转换页 ----------------
@@ -222,7 +306,7 @@ S = {
     "out_custom": {"zh": "指定文件夹", "en": "Choose a folder", "ja": "フォルダーを指定"},
     "not_chosen": {"zh": "（未选择）", "en": "(not chosen)", "ja": "（未選択）"},
     "btn_browse": {"zh": "浏览…", "en": "Browse…", "ja": "参照…"},
-    "chk_goz": {"zh": "同时打包为 .goz", "en": "Also pack as .goz", "ja": ".goz にもまとめる"},
+    "chk_goz": {"zh": "同时打包为 .goz", "en": "Also export as .goz", "ja": ".goz 形式でも書き出す"},
     "chk_force": {
         "zh": "强制转换未验证的结构（不推荐，输出可能打不开）",
         "en": "Force unverified structures (not recommended; output may not open)",
@@ -232,7 +316,7 @@ S = {
     "btn_stop": {"zh": "中止", "en": "Stop", "ja": "中止"},
     "btn_open_out": {"zh": "打开输出文件夹", "en": "Open output folder", "ja": "出力フォルダーを開く"},
     "prog_hint": {"zh": "添加文件后点击「开始转换」", "en": "Add files, then click \"Convert\"", "ja": "ファイルを追加して「変換開始」をクリック"},
-    "drop_main": {"zh": "点击添加 .ztl 文件，或把文件拖到这里", "en": "Click to add .ztl files, or drag them here", "ja": "クリックして .ztl を追加、またはここへドラッグ"},
+    "drop_main": {"zh": "点击添加 .ztl 文件，或把文件拖到这里", "en": "Click to add .ztl files, or drag them here", "ja": "クリックして .ztl ファイルを追加するか、ここにドラッグしてください"},
     "drop_sub": {
         "zh": "也可以把文件直接拖到桌面上的 ZBridge 图标上打开",
         "en": "You can also drop files onto the ZBridge icon on your desktop",
@@ -249,10 +333,10 @@ S = {
         "en": "Choose a folder with .ztl files (subfolders included)",
         "ja": ".ztl を含むフォルダーを選択（サブフォルダーも含む）",
     },
-    "busy_add": {"zh": "正在转换，请等待完成后再添加文件", "en": "Converting — wait until it finishes to add files", "ja": "変換中です。完了してからファイルを追加してください"},
+    "busy_add": {"zh": "正在转换，请等待完成后再添加文件", "en": "Converting — please wait until it finishes before adding files", "ja": "変換中です。完了してからファイルを追加してください"},
     "no_ztl_found": {"zh": "没有找到 .ztl 文件", "en": "No .ztl files found", "ja": ".ztl ファイルが見つかりません"},
     "added_n": {"zh": "已添加 {n} 个文件", "en": "Added {n} file(s)", "ja": "{n} 件のファイルを追加しました"},
-    "dbl_click_hint": {"zh": "    （双击打开所在位置）", "en": "    (double-click to show in folder)", "ja": "    （ダブルクリックで場所を開く）"},
+    "dbl_click_hint": {"zh": "    （双击打开所在位置）", "en": "    (double-click to show in folder)", "ja": "    （ダブルクリックでエクスプローラーに表示）"},
     "skip_reason": {"zh": "跳过原因：{r}", "en": "Skipped because: {r}", "ja": "スキップの理由：{r}"},
     "no_convertible": {"zh": "列表里没有可转换的文件", "en": "No convertible files in the list", "ja": "リストに変換できるファイルがありません"},
     "mb_out_dir_t": {"zh": "输出文件夹", "en": "Output folder", "ja": "出力フォルダー"},
@@ -294,7 +378,7 @@ S = {
     "lab_note": {
         "zh": "演示 20 个版本节点之间的标记改写规划，只对合成测试文件生效；真实 .ztl 请用「转换 ZTL」页。",
         "en": "Demonstrates marker-rewrite planning between 20 version nodes; works only on synthetic test files. For real .ztl files use the \"Convert ZTL\" page.",
-        "ja": "20 のバージョンノード間のマーカー書き換え計画をデモします。合成テストファイルにのみ有効です。実際の .ztl は「ZTL 変換」ページを使ってください。",
+        "ja": "20 のバージョンノード間のマーカー書き換え計画のデモです。合成テストファイルにのみ有効です。実際の .ztl は「ZTL 変換」ページを使ってください。",
     },
     "card_versions": {"zh": "版本集合", "en": "Version set", "ja": "バージョンセット"},
     "btn_all": {"zh": "全选", "en": "All", "ja": "すべて選択"},
@@ -339,7 +423,7 @@ S = {
     },
     "about_icon": {
         "zh": "图标：Z 的下横即桥面，橙色（2025/2026）经过桥到达青色（2022）。",
-        "en": "Icon: the bottom stroke of the Z is a bridge — orange (2025/2026) crosses to teal (2022).",
+        "en": "Icon: the bottom horizontal stroke of the Z forms a bridge — orange (2025/2026) crosses to teal (2022).",
         "ja": "アイコン：Z の下の横線が橋。オレンジ（2025/2026）が橋を渡って青緑（2022）へ。",
     },
     "card_can": {"zh": "能做什么", "en": "What it does", "ja": "できること"},
@@ -350,8 +434,8 @@ S = {
     },
     "can_2": {
         "zh": "✓  网格、细分、多子工具、名称、多边形组、贴图、图层、Stager 阶段随文件保留",
-        "en": "✓  Meshes, subdivisions, SubTools, names, polygroups, textures, layers and Stager states are kept",
-        "ja": "✓  メッシュ、サブディビジョン、サブツール、名前、ポリグループ、テクスチャ、レイヤー、Stager を保持",
+        "en": "✓  Meshes, subdivisions, SubTools, names, polygroups, textures, layers and Stager stages are kept",
+        "ja": "✓  メッシュ、サブディビジョン、サブツール、名前、ポリグループ、テクスチャ、レイヤー、Stager のステージを保持",
     },
     "can_3": {
         "zh": "✓  源文件永不修改；写完做结构校验，校验失败不留下文件",
@@ -360,7 +444,7 @@ S = {
     },
     "can_4": {
         "zh": "✕  转到 2021 及更早版本；2022 → 2025 方向（2025 可直接打开 2022 文件）",
-        "en": "✕  Not: converting to 2021 or older; 2022 → 2025 (2025 opens 2022 files directly)",
+        "en": "✕  Not supported: converting to 2021 or older; 2022 → 2025 (2025 opens 2022 files directly)",
         "ja": "✕  非対応：2021 以前への変換、2022 → 2025（2025 は 2022 のファイルをそのまま開けます）",
     },
     "card_cli": {"zh": "命令行与其他", "en": "Command line & more", "ja": "コマンドラインほか"},
@@ -371,7 +455,7 @@ S = {
               "能力报告：ZBridge.exe --report\n"
               "设置文件：{path}\n\n",
         "en": "Batch convert: ZBridge.exe --convert a.ztl b.ztl --to 2022 [--force]\n"
-              "               results go to zbridge_cli.log in the current folder\n"
+              "               results are written to zbridge_cli.log in the current folder\n"
               "Self-test:     ZBridge.exe --selftest\n"
               "Report:        ZBridge.exe --report\n"
               "Settings file: {path}\n\n",
@@ -381,12 +465,7 @@ S = {
               "能力レポート：ZBridge.exe --report\n"
               "設定ファイル：{path}\n\n",
     },
-    "report_cli_only": {
-        "zh": "",
-        "en": "(The capability report is in Chinese; run ZBridge.exe --report to print it.)\n",
-        "ja": "（能力レポートは中国語です。ZBridge.exe --report で表示できます。）\n",
-    },
-    "credit": {
+        "credit": {
         "zh": "\n原始 ZBrush 插件 ZBridge 0.4.0 作者：Aniraiden；本程序为独立重新实现。\n",
         "en": "\nOriginal ZBrush plugin ZBridge 0.4.0 by Aniraiden; this program is an independent re-implementation.\n",
         "ja": "\nオリジナルの ZBrush プラグイン ZBridge 0.4.0 の作者：Aniraiden。本プログラムは独自の再実装です。\n",
@@ -402,14 +481,14 @@ S = {
     "onb_t1": {"zh": "第 1 步 · 添加文件", "en": "Step 1 · Add files", "ja": "ステップ 1 · ファイルを追加"},
     "onb_b1": {
         "zh": "点击「＋ 添加文件」或「添加文件夹」（会包含子文件夹）。\n\n更快的方式：直接把 .ztl 拖进窗口，\n或拖到桌面上的 ZBridge 图标上。\n\n列表会自动识别每个文件的版本：标为「可转换」的才会处理，\n灰色的会跳过 —— 选中它可以看到原因。",
-        "en": "Click \"+ Add files\" or \"Add folder\" (subfolders included).\n\nFaster: drag .ztl files into the window,\nor onto the ZBridge icon on your desktop.\n\nThe list detects each file's version: only \"Convertible\" ones are processed;\ngrey ones are skipped — select one to see why.",
-        "ja": "「＋ ファイルを追加」または「フォルダーを追加」（サブフォルダーも含む）をクリック。\n\nもっと早く：.ztl をウィンドウにドラッグするか、\nデスクトップの ZBridge アイコンにドロップ。\n\nリストは各ファイルのバージョンを自動判定します。「変換可」だけが処理され、\nグレーはスキップされます —— 選択すると理由が見られます。",
+        "en": "Click \"+ Add files\" or \"Add folder\" (subfolders included).\n\nFaster: drag .ztl files into the window,\nor onto the ZBridge icon on your desktop.\n\nThe list detects each file's version: only \"Ready to convert\" ones are processed;\ngrey ones are skipped — select one to see why.",
+        "ja": "「＋ ファイルを追加」または「フォルダーを追加」（サブフォルダーも含む）をクリック。\n\nもっと早く：.ztl をウィンドウにドラッグするか、\nデスクトップの ZBridge アイコンにドロップ。\n\nリストは各ファイルのバージョンを自動判定します。「変換可能」だけが処理され、\nグレーはスキップされます —— 選択すると理由が見られます。",
     },
-    "onb_t2": {"zh": "第 2 步 · 选择目标版本", "en": "Step 2 · Choose the target", "ja": "ステップ 2 · ターゲットを選ぶ"},
+    "onb_t2": {"zh": "第 2 步 · 选择目标版本", "en": "Step 2 · Choose the target version", "ja": "ステップ 2 · ターゲットバージョンを選択"},
     "onb_b2": {
         "zh": "选择 ZBrush 2022、2023 或 2024 —— 三者输出同一种格式。\n\n默认输出到源文件旁边，文件名为 原名_to2022.ztl；\n也可以指定一个输出文件夹，或顺带打包 .goz。\n\n「强制转换」只在你清楚风险时使用：输出可能无法打开。",
-        "en": "Choose ZBrush 2022, 2023 or 2024 — all three write the same format.\n\nBy default the output goes next to the source as name_to2022.ztl;\nyou can also pick an output folder, or pack a .goz too.\n\nOnly use \"Force\" if you understand the risk: the output may not open.",
-        "ja": "ZBrush 2022・2023・2024 から選択 —— どれも同じ形式で出力します。\n\n既定では元ファイルの隣に 元の名前_to2022.ztl として出力します。\n出力フォルダーの指定や .goz へのまとめも可能です。\n\n「強制変換」はリスクを理解している場合のみ：出力が開けないことがあります。",
+        "en": "Choose ZBrush 2022, 2023 or 2024 — all three write the same format.\n\nBy default the output goes next to the source as name_to2022.ztl;\nyou can also pick an output folder, or also export a .goz.\n\nOnly use \"Force\" if you understand the risk: the output may not open.",
+        "ja": "ZBrush 2022・2023・2024 から選択 —— どれも同じ形式で出力します。\n\n既定では元ファイルの隣に 元の名前_to2022.ztl として出力します。\n出力フォルダーの指定や .goz 形式での書き出しも可能です。\n\n「強制変換」はリスクを理解している場合のみ：出力が開けないことがあります。",
     },
     "onb_t3": {"zh": "第 3 步 · 开始转换", "en": "Step 3 · Convert", "ja": "ステップ 3 · 変換開始"},
     "onb_b3": {
@@ -421,7 +500,7 @@ S = {
     "btn_next": {"zh": "下一步", "en": "Next", "ja": "次へ"},
     "btn_prev": {"zh": "上一步", "en": "Back", "ja": "戻る"},
     "btn_skip": {"zh": "跳过", "en": "Skip", "ja": "スキップ"},
-    "btn_start_use": {"zh": "开始使用", "en": "Get started", "ja": "使い始める"},
+    "btn_start_use": {"zh": "开始使用", "en": "Get started", "ja": "はじめる"},
 
     # ---------------- 其他 ----------------
     "mb_quit_t": {"zh": "退出", "en": "Quit", "ja": "終了"},
@@ -430,6 +509,104 @@ S = {
         "en": "Files are still being converted. Quit anyway?\n(The file in progress will be discarded; a .part temp file may be left in the output folder and can be deleted.)",
         "ja": "まだ変換中のファイルがあります。終了しますか？\n（変換中のファイルは破棄され、出力先に .part 一時ファイルが残ることがあります。削除して構いません）",
     },
-    "lang_busy": {"zh": "转换进行中，完成后再切换语言", "en": "Converting — switch language after it finishes", "ja": "変換中です。完了後に言語を切り替えてください"},
-    "lang_switched": {"zh": "界面语言：简体中文", "en": "Interface language: English", "ja": "表示言語：日本語"},
+    "lang_busy": {"zh": "转换进行中，完成后再切换语言", "en": "Conversion in progress — switch language after it finishes", "ja": "変換中です。完了後に言語を切り替えてください"},
 }
+
+
+S.update({
+    # ---------------- 引擎（ztl2022.py）报错 ----------------
+    "err_template": {"zh": "内置模板不是 2022 格式文件", "en": "The built-in template is not a 2022-format file", "ja": "内蔵テンプレートが 2022 形式のファイルではありません"},
+    "err_not_2025": {
+        "zh": "不是 ZBrush 2025 及以后版本保存的 ZTL（格式号不是 1009）",
+        "en": "Not a ZTL saved by ZBrush 2025 or later (format number is not 1009)",
+        "ja": "ZBrush 2025 以降で保存された ZTL ではありません（フォーマット番号が 1009 ではない）",
+    },
+    "err_top": {"zh": "文件顶层结构异常：{d}", "en": "Unexpected top-level file structure: {d}", "ja": "ファイルの最上位構造が異常です：{d}"},
+    "err_mesh_noend": {"zh": "网格块 @{at} 缺少结束标记", "en": "Mesh block @{at} has no end marker", "ja": "メッシュブロック @{at} に終了マーカーがありません"},
+    "err_mesh_16c": {
+        "zh": "网格块 @{at} 的 0x16C 字段不符合预期：{hex}",
+        "en": "Mesh block @{at}: unexpected value in field 0x16C: {hex}",
+        "ja": "メッシュブロック @{at} の 0x16C フィールドに予期しない値があります：{hex}",
+    },
+    "err_mesh_noaux": {"zh": "网格块 @{at} 找不到附属数据块", "en": "Mesh block @{at}: attached data block not found", "ja": "メッシュブロック @{at} の付属データブロックが見つかりません"},
+    "err_mesh_nested": {"zh": "网格块 @{at} 含无法识别的嵌套结构", "en": "Mesh block @{at} contains an unrecognized nested structure", "ja": "メッシュブロック @{at} に認識できない入れ子構造があります"},
+    "err_mesh_noflag": {"zh": "网格块 @{at} 附属数据前缺少标志字节", "en": "Mesh block @{at}: flag byte missing before the attached data", "ja": "メッシュブロック @{at} の付属データの前にフラグバイトがありません"},
+    "err_mesh_tail": {"zh": "网格块 @{at} 尾部字段非零", "en": "Mesh block @{at}: trailing fields are not zero", "ja": "メッシュブロック @{at} の末尾フィールドが 0 ではありません"},
+    "err_mesh_flags": {"zh": "网格块 @{at} 标志区非零", "en": "Mesh block @{at}: flag area is not zero", "ja": "メッシュブロック @{at} のフラグ領域が 0 ではありません"},
+    "err_no_mesh": {"zh": "没有找到网格数据块", "en": "No mesh data blocks found", "ja": "メッシュデータブロックが見つかりません"},
+    "err_overwrite_src": {"zh": "输出文件不能覆盖源文件", "en": "The output file must not overwrite the source file", "ja": "出力ファイルで元ファイルを上書きすることはできません"},
+    "err_pal_noend": {"zh": "工具面板块 @{at} 缺少结束标记", "en": "Tool palette block @{at} has no end marker", "ja": "ツールパレットブロック @{at} に終了マーカーがありません"},
+    "err_overlap": {"zh": "改写区域重叠 @{a}/@{b}", "en": "Rewrite regions overlap @{a}/@{b}", "ja": "書き換え範囲が重なっています @{a}/@{b}"},
+    "err_write": {
+        "zh": "无法写入输出文件 {name}（可能正被 ZBrush 或其他程序占用，或为只读）：{e}",
+        "en": "Can't write the output file {name} (it may be open in ZBrush or another program, or read-only): {e}",
+        "ja": "出力ファイル {name} に書き込めません（ZBrush など他のプログラムで使用中か、読み取り専用の可能性）：{e}",
+    },
+    "err_chk_head": {"zh": "校验失败：文件头", "en": "Verification failed: file header", "ja": "検証に失敗：ファイルヘッダー"},
+    "err_chk_align": {"zh": "校验失败：顶层块未对齐到文件末尾", "en": "Verification failed: top-level blocks don't line up with the end of the file", "ja": "検証に失敗：最上位ブロックがファイル末尾に揃っていません"},
+    "err_chk_left": {"zh": "校验失败：仍有 2025 格式网格块", "en": "Verification failed: 2025-format mesh blocks remain", "ja": "検証に失敗：2025 形式のメッシュブロックが残っています"},
+    "err_chk_count": {
+        "zh": "校验失败：数据块数量 {a} -> {b}，面板块 {c} -> {d}",
+        "en": "Verification failed: data blocks {a} -> {b}, palette blocks {c} -> {d}",
+        "ja": "検証に失敗：データブロック数 {a} -> {b}、パレットブロック数 {c} -> {d}",
+    },
+
+    # ---------------- 日志 ----------------
+    "name_detail": {"zh": "{name}：{d}", "en": "{name}: {d}", "ja": "{name}：{d}"},
+    "lang_switched_to": {"zh": "界面语言已切换为 {name}", "en": "Interface language switched to {name}", "ja": "表示言語を {name} に切り替えました"},
+
+    # ---------------- 能力报告（--report / 关于页） ----------------
+    "rep_title": {"zh": "【ZBridge 跨代能力报告】", "en": "[ZBridge cross-version capability report]", "ja": "【ZBridge 世代間変換能力レポート】"},
+    "rep_nodes": {"zh": "注册表版本节点数（代数层级）: {n}", "en": "Version nodes in the registry (generations): {n}", "ja": "レジストリのバージョンノード数（世代数）: {n}"},
+    "rep_span": {"zh": "架构理论最大连续跨度（节点数-1）: {n} 代", "en": "Theoretical max consecutive span (nodes - 1): {n} generations", "ja": "設計上の最大連続スパン（ノード数-1）: {n} 世代"},
+    "rep_verified": {"zh": "已验证直跳路径: {pairs}", "en": "Verified direct paths: {pairs}", "ja": "検証済みの直接パス: {pairs}"},
+    "rep_none": {"zh": "无", "en": "none", "ja": "なし"},
+    "rep_logic": {"zh": "层级关联方式（transfer logic）:", "en": "How generations connect (transfer logic):", "ja": "世代間の関連付け（transfer logic）:"},
+    "rep_1": {"zh": "  1) 每一代 ZBrush 版本 = 谱系节点；版本注册表为单一真相源。",
+              "en": "  1) Each ZBrush version = one node in the lineage; the version registry is the single source of truth.",
+              "ja": "  1) ZBrush の各バージョン = 系譜上のノード。バージョンレジストリが唯一の信頼できる情報源です。"},
+    "rep_2": {"zh": "  2) 相邻两代之间的'边'只改写那一代专属的字节标记（REV / REC / 头串）。",
+              "en": "  2) An 'edge' between neighbouring generations rewrites only that generation's byte markers (REV / REC / header string).",
+              "ja": "  2) 隣り合う世代間の「辺」は、その世代固有のバイトマーカー（REV / REC / ヘッダー文字列）だけを書き換えます。"},
+    "rep_3": {"zh": "  3) 多级跨越 = 边链：source -> ... -> target，每跳仅改写一代标记，顺序流式落地。",
+              "en": "  3) Multi-step jumps = a chain of edges: source -> ... -> target; each hop rewrites one generation's markers, streamed in order.",
+              "ja": "  3) 複数世代のジャンプ = 辺の連鎖：source -> ... -> target。各ステップは 1 世代分のマーカーだけを順に書き換えます。"},
+    "rep_4": {"zh": "  4) 集合内任意直接跳转：用户定义子集构成子图，引擎一次性应用该子集所需全部标记，",
+              "en": "  4) Direct jumps within a set: a user-defined subset forms a subgraph; the engine applies all markers it needs at once,",
+              "ja": "  4) セット内の直接ジャンプ：ユーザー定義のサブセットが部分グラフとなり、エンジンは必要なマーカーを一度に適用します。"},
+    "rep_4b": {"zh": "     不要求线性、不要求连续，任一节点可直达同集合任意其他节点。",
+               "en": "     with no need to be linear or consecutive — any node can reach any other node in the same set.",
+               "ja": "     線形性・連続性は不要で、どのノードからも同じセット内の他のノードへ直接到達できます。"},
+    "rep_5": {"zh": "  5) 未验证跨代链路被状态机拦截（major_incompatible），不静默写坏文件。",
+              "en": "  5) Unverified cross-generation paths are blocked by the state machine (major_incompatible); files are never silently corrupted.",
+              "ja": "  5) 未検証の世代間パスはステートマシンによってブロックされ（major_incompatible）、ファイルが黙って破損することはありません。"},
+    "rep_lim": {"zh": "逼近上限说明：架构层面横跨全部已登记版本（最大连续 19 代）已就绪；",
+                "en": "About the upper limit: the architecture already spans all registered versions (up to 19 consecutive generations);",
+                "ja": "上限について：アーキテクチャ上は登録済みの全バージョン（最大 19 世代連続）に対応済みです。"},
+    "rep_lim2": {"zh": "真实安全跨度随每代标记的验证逐步解锁，开发者可在 BY_ID / DIRECT_MARKERS 中直接扩充。",
+                 "en": "the real safe span unlocks as each generation's markers are verified; developers can extend BY_ID / DIRECT_MARKERS directly.",
+                 "ja": "安全なスパンは各世代のマーカー検証に伴って解放され、開発者は BY_ID / DIRECT_MARKERS を直接拡張できます。"},
+
+    # ---------------- 自检（--selftest） ----------------
+    "selftest_nodes": {"zh": "[self-test] 版本注册表节点数: {n}", "en": "[self-test] version registry nodes: {n}", "ja": "[self-test] バージョンレジストリのノード数: {n}"},
+    "selftest_conv": {"zh": "[self-test] 2025->2022: {st} replacements= {n} out= {out}", "en": "[self-test] 2025->2022: {st} replacements= {n} out= {out}", "ja": "[self-test] 2025->2022: {st} replacements= {n} out= {out}"},
+    "selftest_check": {"zh": "[self-test] 已落地 REV 1008: {a} | 无 2025 残留: {b}", "en": "[self-test] REV 1008 written: {a} | no 2025 left: {b}", "ja": "[self-test] REV 1008 書き込み済み: {a} | 2025 残留なし: {b}"},
+    "selftest_block": {"zh": "[self-test] 2025->2018(未验证) 状态: {st} (应被拦截为 major_incompatible)",
+                       "en": "[self-test] 2025->2018 (unverified) state: {st} (should be blocked as major_incompatible)",
+                       "ja": "[self-test] 2025->2018（未検証）の状態: {st}（major_incompatible としてブロックされるはず）"},
+    "selftest_report": {"zh": "[self-test] ---- 能力报告 ----", "en": "[self-test] ---- capability report ----", "ja": "[self-test] ---- 能力レポート ----"},
+
+    # ---------------- 全量矩阵（--verify-all） ----------------
+    "va_title": {"zh": "【ZBridge 全量跳转验证矩阵】", "en": "[ZBridge full jump verification matrix]", "ja": "【ZBridge 全ジャンプ検証マトリクス】"},
+    "va_counts": {"zh": "版本节点数: {n}  |  有序版本对总数: {nn}  |  非自环对: {pairs}",
+                  "en": "Version nodes: {n}  |  ordered pairs: {nn}  |  non-self pairs: {pairs}",
+                  "ja": "バージョンノード数: {n}  |  順序付きペア総数: {nn}  |  自己ループ以外のペア: {pairs}"},
+    "va_verified": {"zh": "ZBrush 保真度已验证(直跳): {k} 对 -> {pairs}", "en": "Verified in ZBrush (direct): {k} pair(s) -> {pairs}", "ja": "ZBrush で検証済み（直接）: {k} ペア -> {pairs}"},
+    "va_blocked": {"zh": "未验证(安全闸门拦截, 需 --force): {k} 对", "en": "Unverified (blocked by the safety gate, needs --force): {k} pair(s)", "ja": "未検証（安全ゲートによりブロック、--force が必要）: {k} ペア"},
+    "va_bad": {"zh": "强制改写后回读不一致(逻辑缺陷): {k} 对{tail}", "en": "Inconsistent read-back after forced rewrite (logic defects): {k} pair(s){tail}", "ja": "強制書き換え後の読み戻し不一致（ロジック欠陥）: {k} ペア{tail}"},
+    "va_check": {"zh": "  <-- 需排查!", "en": "  <-- needs checking!", "ja": "  <-- 要確認!"},
+    "va_legend": {"zh": "符号: . 自身  V 已验证直跳  ! 未验证(拦截/强制可跑)  ? 异常",
+                  "en": "Legend: . self  V verified direct  ! unverified (blocked / runs with force)  ? error",
+                  "ja": "記号: . 自身  V 検証済み直接  ! 未検証（ブロック／強制で実行可）  ? 異常"},
+    "va_detail": {"zh": "逐对明细(method / 回读一致 / 改写处数)：", "en": "Per-pair details (method / read-back consistent / replacements):", "ja": "ペアごとの詳細（method / 読み戻し一致 / 書き換え数）："},
+})
