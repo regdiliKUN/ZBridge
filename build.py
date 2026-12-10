@@ -118,6 +118,9 @@ def main():
     readme = os.path.join(ROOT, "docs", "便携版说明.md")
     if os.path.isfile(readme):
         shutil.copy2(readme, os.path.join(pkg, "说明.md"))
+    for lic in ("LICENSE", "NOTICE"):       # AGPL-3.0：发布包附带许可证与署名
+        if os.path.isfile(os.path.join(ROOT, lic)):
+            shutil.copy2(os.path.join(ROOT, lic), os.path.join(pkg, lic + ".txt"))
 
     print("\n构建成功  v" + ver)
     print("  包体目录:", pkg)
