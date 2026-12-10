@@ -379,21 +379,36 @@ def convert(src, dst, template, force=False, progress=None):
                 if a[1] > b[0]:
                     raise ConvertError('改写区域重叠 @%x/@%x' % (a[0], b[0]))
             tmp = dst + '.part'
-            with open(tmp, 'wb') as out:
-                out.write(template.header); out.write(template.docs)
-                pos = zs; done = 0; total = len(d)
-                for (a, b, r) in allr:
-                    _copy(d, pos, a, out); out.write(r); pos = b
-                    if progress and a - done > 64 << 20:
-                        done = a; progress(0.8 * a / total)
-                _copy(d, pos, len(d), out)
+            try:
+                with open(tmp, 'wb') as out:
+                    out.write(template.header); out.write(template.docs)
+                    pos = zs; done = 0; total = len(d)
+                    for (a, b, r) in allr:
+                        _copy(d, pos, a, out); out.write(r); pos = b
+                        if progress and a - done > 64 << 20:
+                            done = a; progress(0.8 * a / total)
+                    _copy(d, pos, len(d), out)
+            except BaseException:
+                # 写入中途出错（磁盘满、权限等）也不留下半成品
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                raise
         finally:
             d.close()
     try:
         _verify(tmp, len(template.header) + len(template.docs), n_in, info)
     except Exception:
         os.remove(tmp); raise
-    os.replace(tmp, dst)
+    try:
+        os.replace(tmp, dst)
+    except OSError as e:
+        # 旧输出文件被 ZBrush 占用 / 只读时替换会失败：删掉 .part，不留半成品
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise ConvertError('无法写入输出文件 %s（可能正被 ZBrush 或其他程序占用，或为只读）：%s'
+                           % (os.path.basename(dst), e.strerror or e))
     if progress:
         progress(1.0)
     return info
