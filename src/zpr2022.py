@@ -121,8 +121,7 @@ def out_names(src, tools):
 def convert(src, out_dir, template, force=False, progress=None, only=None):
     """Convert every tool of a 2025+ ZPR to a 2022 ZTL in out_dir.
     Returns [(index, name, active, out_path or None, info or exception)]; never touches src."""
-    fmt, _ = Z.file_format(src)
-    if fmt != Z.FMT_2025:
+    if Z.path_source_kind(src) not in Z.SOURCES:
         raise ZprError('不是 ZBrush 2025 及以后版本保存的 ZPR（格式号不是 1009）')
     os.makedirs(out_dir, exist_ok=True)
     with open(src, 'rb') as fh:
@@ -160,6 +159,45 @@ def convert(src, out_dir, template, force=False, progress=None, only=None):
                 os.rmdir(out_dir)        # only succeeds when nothing was written
             except OSError:
                 pass
+
+
+def main_tool(tools):
+    """The tool the user was working on: the one marked active on the canvas; if none is marked,
+    the largest one.  tools: list_tools() result."""
+    if not tools:
+        raise ZprError('项目里没有可转换的工具')
+    act = [t for t in tools if t[4]]
+    return act[0] if act else max(tools, key=lambda t: t[3])
+
+
+def convert_main(src, dst, template, force=False, progress=None, target='2022'):
+    """Convert only the tool in use (main_tool) of a ZPR to one ZTL at dst: target '2022'
+    (template from 2022) or '2025' (2026 projects only, template from 2025).
+    Returns (index, name, n_tools, info); raises ConvertError / ZprError.  Never touches src."""
+    if target == '2025':
+        if not Z.path_has_2026_mesh(src):
+            raise ZprError('不是 ZBrush 2026 保存的 ZPR（没有 2026 格式的网格块）')
+    elif Z.path_source_kind(src) not in Z.SOURCES:
+        raise ZprError('不是 ZBrush 2025 及以后版本保存的 ZPR（格式号不是 1009）')
+    if os.path.abspath(src) == os.path.abspath(dst):
+        raise ZprError('输出文件不能覆盖源文件')
+    with open(src, 'rb') as fh:
+        d = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            tools = list_tools(d)
+            i, nm, a, size, act = main_tool(tools)
+            tmp = dst + '.2025.part'
+            try:
+                with open(tmp, 'wb') as w:
+                    w.write(bytes(d[:Z.HDR_END]))
+                    Z._copy(d, a, a + size, w)
+                info = Z.convert(tmp, dst, template, force=force, progress=progress, target=target)
+            finally:
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+            return i, nm, len(tools), info
+        finally:
+            d.close()
 
 
 if __name__ == '__main__':

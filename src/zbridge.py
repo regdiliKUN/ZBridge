@@ -209,10 +209,13 @@ def real_version_id(ver):
 
 def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
     import ztl2022
-    src_id = real_version_id(ver)
+    kind = ztl2022.path_source_kind(src_path)
+    src_id = real_version_id(ver) or (kind if kind == "2024" else None)
     res["src_id"] = src_id or ver
     res["method"] = "binary"
-    if fmt != ztl2022.FMT_2025:
+    if dst_id == "2025":
+        return convert_real_to2025(src_path, f"ZBrush {src_id}" if src_id else ver, opts, res)
+    if kind not in ztl2022.SOURCES:
         res["state"] = "major_incompatible"
         res["detail"] = Msg("real_src_unsupported", ver=ver, fmt=fmt)
         return res
@@ -248,7 +251,7 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
         notes.append(Msg("note_forced"))
     if info.get("dropped_features"):
         notes.append(Msg("note_dropped", n=info["dropped_features"]))
-    if src_id != "2025":
+    if kind == "2025" and src_id != "2025":
         notes.append(Msg("note_src", ver=ver))
     detail = Msg("real_done", meshes=info["meshes"], palettes=info["palettes"], name=Path(out_path).name)
     if notes:
@@ -269,61 +272,69 @@ def is_zpr(path):
         return False
 
 
-def zpr_out_dir(src_path, dst_id, out_dir=None):
-    p = Path(src_path)
-    return str(Path(out_dir or p.parent) / f"{p.stem}_to{dst_id}")
+def convert_real_to2025(src_path, ver, opts, res):
+    """ZBrush 2026 保存的 ZTL / ZPR → 2025 格式 ZTL（网格类型 93 → 92，文件头和面板取自 2025）。"""
+    import ztl2022
+    import zpr2022
+    if not ztl2022.path_has_2026_mesh(src_path):
+        res["state"] = "major_incompatible"
+        res["detail"] = Msg("not_2026", ver=ver or "?")
+        return res
+    tmpl = ztl2022.Template.from_bin(_resource("template2025.bin"))
+    out_path = output_name(src_path, "2025", "ztl", opts.get("out_dir"))
+    n = 1; name = None
+    try:
+        if is_zpr(src_path):
+            _, name, n, info = zpr2022.convert_main(src_path, out_path, tmpl, progress=opts.get("progress"),
+                                                    target="2025")
+        else:
+            info = ztl2022.convert(src_path, out_path, tmpl, progress=opts.get("progress"), target="2025")
+    except ztl2022.ConvertError as e:
+        res["state"] = "failure"; res["detail"] = Msg("convert_failed", e=engine_error(e)); return res
+    res["out"] = out_path
+    res["ok"] = True
+    res["state"] = "done"
+    res["replacements"] = info["meshes"]
+    detail = Msg("real25_done", meshes=info["meshes"], name=Path(out_path).name)
+    if name is not None:
+        detail = Msg("zpr_tool_used", tool=Msg.raw(name)) + " " + detail
+        if n > 1:
+            detail = detail + " " + Msg("zpr_others", n=n - 1)
+    res["detail"] = detail
+    return res
 
 
 def convert_real_zpr(src_path, dst_id, tmpl, opts, res):
-    """ZPR 项目 → 每个工具一个 2022 格式 ZTL，放进 <项目名>_to<版本> 文件夹。"""
+    """ZPR 项目 → 只转保存时正在用的那个工具，输出一个 2022 格式 ZTL（<项目名>_to<版本>.ztl）。"""
     import ztl2022
     import zpr2022
-    out_dir = zpr_out_dir(src_path, dst_id, opts.get("out_dir"))
+    out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
     try:
-        items = zpr2022.convert(src_path, out_dir, tmpl, force=bool(opts.get("force")),
-                                progress=opts.get("progress"))
+        i, name, n, info = zpr2022.convert_main(src_path, out_path, tmpl, force=bool(opts.get("force")),
+                                                progress=opts.get("progress"))
+    except ztl2022.Unverified as e:
+        res["state"] = "major_incompatible"
+        try:
+            unv = e.info["unverified"]
+            ks = sorted({k for _, k in unv}, key=str)
+            msg = Msg("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(unv))
+        except Exception:
+            msg = engine_error(e)
+        res["detail"] = Msg("unverified_hint", e=msg)
+        return res
     except ztl2022.ConvertError as e:
         res["state"] = "failure"; res["detail"] = Msg("convert_failed", e=engine_error(e)); return res
-    ok = [it for it in items if it[3]]
-    fails = [it for it in items if not it[3]]
-    res["outs"] = [it[3] for it in ok]
-    res["replacements"] = sum(it[4]["meshes"] for it in ok)
-    notes = []
-    dropped = sum(it[4].get("dropped_features", 0) for it in ok)
-    if dropped:
-        notes.append(Msg("note_dropped", n=dropped))
-    if any(it[4]["unverified"] for it in ok):
-        notes.append(Msg("note_forced"))
-    for i, name, act, _, e in fails:
-        if isinstance(e, ztl2022.Unverified):
-            try:
-                ks = sorted({k for _, k in e.info["unverified"]}, key=str)
-                em = Msg("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(e.info["unverified"]))
-            except Exception:
-                em = engine_error(e)
-        else:
-            em = engine_error(e)
-        tool = Msg.raw(name) + (Msg("zpr_active") if act else "")
-        notes.append(Msg("zpr_tool_fail", i=i + 1, tool=tool, e=em))
-    detail = Msg("zpr_done", n=len(items), ok=len(ok), name=Path(out_dir).name) if ok         else Msg("zpr_none", n=len(items))
-    for m in notes:
-        detail = detail + " " + m
-    if not ok:
-        try:
-            os.rmdir(out_dir)          # 一个都没转出来时不留空文件夹
-        except OSError:
-            pass
-        res["state"] = "major_incompatible"
-        if any(isinstance(it[4], ztl2022.Unverified) for it in fails):
-            detail = Msg("unverified_hint", e=detail)
-        res["detail"] = detail
-        return res
-    res["out"] = out_dir
+    res["out"] = out_path
     res["ok"] = True
     res["state"] = "done"
-    if fails:
-        detail = detail + " " + (Msg("unverified_hint", e="") if any(
-            isinstance(it[4], ztl2022.Unverified) for it in fails) else "")
+    res["replacements"] = info["meshes"]
+    detail = Msg("zpr_main", tool=Msg.raw(name), name=Path(out_path).name)
+    if n > 1:
+        detail = detail + " " + Msg("zpr_others", n=n - 1)
+    if info.get("dropped_features"):
+        detail = detail + " " + Msg("note_dropped", n=info["dropped_features"])
+    if info["unverified"]:
+        detail = detail + " " + Msg("note_forced")
     res["detail"] = detail
     return res
 
@@ -490,9 +501,10 @@ def inspect_file(path):
         import ztl2022
         fmt, ver = ztl2022.file_format(path)
         if fmt is not None:
-            vid = real_version_id(ver)
-            info["ver_text"] = f"ZBrush {vid or ver}" + (" · ZPR" if is_zpr(path) else "")
-            if fmt == ztl2022.FMT_2025:
+            kind = ztl2022.path_source_kind(path)
+            vid = real_version_id(ver) or (kind if kind == "2024" else None)
+            info["ver_text"] = f"ZBrush {vid or ver or '?'}" + (" · ZPR" if is_zpr(path) else "")
+            if kind in ztl2022.SOURCES:
                 info["convertible"] = True
             else:
                 info["reason"] = tr("already_old") if fmt == ztl2022.FMT_2022 \
@@ -1015,18 +1027,19 @@ class ZBridgeApp:
         r1 = tk.Frame(c2, bg=T.SURFACE)
         r1.pack(fill="x")
         self.label(r1, tr("convert_to"), T.SUB, 10).pack(side="left", padx=(0, self.px(10)))
-        self.var_dst = tk.StringVar(value=self.settings["target"] if self.settings["target"] in ("2022", "2023", "2024") else "2022")
+        self.var_dst = tk.StringVar(value=self.settings["target"] if self.settings["target"] in ("2022", "2023", "2024", "2025") else "2022")
         self.seg_btns = {}
         seg = tk.Frame(r1, bg=T.BORDER)
         seg.pack(side="left")
-        for vid in ("2022", "2023", "2024"):
+        for vid in ("2022", "2023", "2024", "2025"):
             b = tk.Label(seg, text=f"ZBrush {vid}", font=self.font(10), padx=self.px(14),
                          pady=self.px(5), cursor="hand2")
             b.pack(side="left", padx=(0 if vid == "2022" else 1, 0))
             b.bind("<Button-1>", lambda e, v=vid: self._pick_target(v))
             self.seg_btns[vid] = b
         self._pick_target(self.var_dst.get())
-        self.same_note = self.label(r1, tr("same_format_note"), T.MUTED, 9, anchor="w", justify="left")
+        self.same_note = self.label(r1, tr("note_to2025" if self.var_dst.get() == "2025" else "same_format_note"),
+                                    T.MUTED, 9, anchor="w", justify="left")
         self.same_note.pack(side="left", fill="x", expand=True, padx=(self.px(12), 0))
         self.same_note.bind("<Configure>", lambda e: self.same_note.configure(
             wraplength=max(self.px(120), e.width - self.px(2))))
@@ -1124,6 +1137,8 @@ class ZBridgeApp:
             b.configure(bg=T.TEAL if on else T.SURFACE2, fg=T.INK if on else T.SUB,
                         font=self.font(10, "bold" if on else "normal"))
         self.settings["target"] = vid
+        if getattr(self, "same_note", None) is not None:
+            self.same_note.configure(text=tr("note_to2025" if vid == "2025" else "same_format_note"))
 
     def _on_out_mode(self):
         custom = self.var_out_mode.get() == "custom"
@@ -1990,7 +2005,7 @@ def verify_all_jumps(workdir=None):
 
 def _cli_convert(args):
     """ZBridge.exe --convert 文件1 [文件2 ...] [--to 2022] [--force] [--out 输出文件夹]
-    文件可以是 .ztl 或 .zpr（ZPR 的每个工具转出一个 ZTL，放进 <项目名>_to2022 文件夹）。
+    文件可以是 .ztl 或 .zpr（ZPR 只转保存时正在用的工具，输出 <项目名>_to2022.ztl）。
     无控制台（窗口版 exe）时，结果写入当前目录的 zbridge_cli.log。返回码：0 全部成功，1 有失败。"""
     dst = "2022"; force = False; files = []; out_dir = None
     it = iter(args)
@@ -2003,6 +2018,11 @@ def _cli_convert(args):
             force = True
         else:
             files.append(a)
+    if out_dir:
+        try:
+            os.makedirs(out_dir, exist_ok=True)     # --out 指定的文件夹不存在时自动建
+        except OSError:
+            pass
     lines = []
     ok = 0
     for fp in files:

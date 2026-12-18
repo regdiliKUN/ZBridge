@@ -48,18 +48,21 @@ FMT_2022 = 1008
 # the same model saved by both versions (slots 6/16/42 in 2025 = 6/16/38 in 2022):
 #   slots 1..21 are the same in both versions;
 #   slot 23 is new in 2025 (empty, or the 2025-only feature (13,1,92,19): t13, t1, a full mesh, t19);
-#   two more new slots lie in 24..36 and one in 39..41 -- always empty;
-#   texture slots 37/38 -> 34/35, slot 42 (7,) -> 38.
+#   two more new slots lie in 24..36, and slot 41 is new (empty, or (2,) seen only in 2025);
+#   texture slots 37/38 -> 34/35, slot 40 ('u32', 14) -> 37, slot 42 (7,) -> 38.
+#   Slot 40/37 holds a flag, 4 raw bytes, then a type-14 chunk (2022 dragonGirl.ztl: 37; 2025: 40).
+# ZBrush 2024 (format 1008, mesh type 91) uses the same 42-slot layout.
 # This agrees with every case v1.2 load-tested in ZBrush 2022 (docs/真实ZTL转换.md), where the
 # slots were counted from the last data slot instead of from the mesh.
-NEW25_GROUP = (13, 1, 92, 19)
+NEW25_GROUPS = ((13, 1, 92, 19), (13, 1, 93, 19))
 NEW25_SLOT = 23
 SLOTS_2025 = 42
 SLOTS_2022 = 38
 TRAILER = 12
-DROP_SLOTS = (24, 25, 39)     # + NEW25_SLOT; any empty slot of the right range gives the same bytes
+DROP_SLOTS = (24, 25, 41)     # + NEW25_SLOT; any empty slot of the right range gives the same bytes
 BODY_C2 = TAG + b'\x02\x00' + struct.pack('<I', 260)
 KNOWN_KINDS = {(13, 4), (13, 3), (12, 1, 10), (7,)}
+U32_14 = ('u32', 14)      # flag, 4 raw bytes, type-14 chunk
 
 
 def _slot_layout(d, p, e, nslots=SLOTS_2025):
@@ -79,12 +82,15 @@ def _slot_layout(d, p, e, nslots=SLOTS_2025):
         if b != 1:
             return None
         a = q; kinds = []
+        h4 = _hdr(d, q + 4, e)
+        if not _hdr(d, q, e) and h4 and h4[0] == 14:
+            kinds.append('u32'); q += 4
         while True:
             h = _hdr(d, q, e)
             if not h:
                 break
             kinds.append(h[0]); q += h[1]
-        if not kinds:
+        if not kinds or kinds == ['u32']:
             return None
         slots.append((n, tuple(kinds), (a, q)))
     if e - 4 - q != TRAILER:
@@ -97,7 +103,9 @@ def _slot_layout(d, p, e, nslots=SLOTS_2025):
 def _slot_ok(n, kind):
     """Is a 2025 slot holding this kind known to map onto ZBrush 2022?"""
     if n == NEW25_SLOT:
-        return kind == NEW25_GROUP
+        return kind in NEW25_GROUPS
+    if kind == U32_14:
+        return n == 40
     if kind not in KNOWN_KINDS:
         return False
     return n <= 21 or n in (37, 38) or n == SLOTS_2025
@@ -153,8 +161,57 @@ def _iter_find(d, needle, start=0, end=None):
         i += 1
 
 
+MESH_2025 = (92, 93)      # 2025 writes type 92; 2026 writes type 93 with the same layout
+
+
 def _is_mesh(d, i):
-    return d[i:i + 6] == TAG + b'\x5c\x00' and d[i + 18:i + 19] == b'-' and d[i + 46] == 0
+    return d[i:i + 4] == TAG and d[i + 4] in MESH_2025 and d[i + 5] == 0 and d[i + 18:i + 19] == b'-' and d[i + 46] == 0
+
+
+# Source generations.  ZBrush 2024 (format 1008, like 2022) writes mesh chunks of type 91: the
+# 2025 type-92 layout without the 45-byte GUID prefix (same 8-byte field at 0x16C, same 42 slots).
+#   kind: (mesh chunk type, bytes to drop at the start of the payload)
+SOURCES = {'2025': (MESH_2025, 45), '2024': ((91,), 0)}
+
+
+def _is_mesh_of(d, i, kind):
+    mt, pre = SOURCES[kind]
+    if kind == '2025':
+        return _is_mesh(d, i)
+    if d[i:i + 4] != TAG or d[i + 4] not in mt or d[i + 5] != 0:
+        return False
+    h = _hdr(d, i, len(d))
+    if not h or h[1] < 0x200 or d[i + h[1] - 4:i + h[1]] != END:
+        return False
+    f = i + 10 + pre + 0x16C
+    return d[f + 4:f + 8] == b'\x01\x00\x00\x00' and d[f:f + 4] in (b'\0\0\0\0', b'\x01\0\0\0')
+
+
+def source_kind(d):
+    """'2025' / '2024' for files this module converts, '2022' for files ZBrush 2022 already reads,
+    None for anything else.  d: bytes or mmap of the whole file."""
+    if len(d) < 0x60 or not bytes(d[:11]) == b'ZBrush File':
+        return None
+    fmt = struct.unpack_from('<I', d, 80)[0]
+    if fmt == FMT_2025:
+        return '2025'
+    if fmt != FMT_2022:
+        return None
+    for i in _iter_find(d, TAG + b'\x5b\x00', HDR_END):
+        if _is_mesh_of(d, i, '2024'):
+            return '2024'
+    return '2022'
+
+
+def path_source_kind(path):
+    with open(path, 'rb') as fh:
+        if os.fstat(fh.fileno()).st_size < 0x60:
+            return None
+        d = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            return source_kind(d)
+        finally:
+            d.close()
 
 
 def _is_palette(d, i):
@@ -214,10 +271,10 @@ class Template:
         self.header, self.docs, self.palette = header, docs, palette
 
     @classmethod
-    def from_ztl(cls, path):
+    def from_ztl(cls, path, fmt=FMT_2022):
         t = open(path, 'rb').read()
-        if struct.unpack_from('<I', t, 80)[0] != FMT_2022:
-            raise ConvertError('template is not a 2022-format file')
+        if struct.unpack_from('<I', t, 80)[0] != fmt:
+            raise ConvertError('template is not a %d-format file' % fmt)
         o = HDR_END; docs = []
         while True:
             typ, size = _hdr(t, o, len(t))
@@ -254,8 +311,10 @@ def file_format(path):
 
 def plan(d, force=False):
     """Return (edits, info). edits: list of (start, end, replacement_bytes)."""
-    if len(d) < 0x60 or struct.unpack_from('<I', d, 80)[0] != FMT_2025:
+    src = source_kind(d)
+    if src not in SOURCES:
         raise ConvertError('不是 ZBrush 2025 及以后版本保存的 ZTL（格式号不是 1009）')
+    mt, pre = SOURCES[src]
     o = HDR_END; tops = []
     while o < len(d):
         h = _hdr(d, o, len(d))
@@ -265,10 +324,12 @@ def plan(d, force=False):
     if o != len(d) or not tops or tops[-1][1] != 1004 or sum(1 for t in tops if t[1] == 1004) != 1:
         raise ConvertError('文件顶层结构异常：%s' % [t[1] for t in tops])
     zs = tops[-1][0]
-    edits = []; info = {'meshes': 0, 'palettes': 0, 'kinds': {}, 'unverified': [], 'zs': zs, 'strips': []}
+    edits = []; info = {'meshes': 0, 'palettes': 0, 'kinds': {}, 'unverified': [], 'zs': zs, 'strips': [],
+                        'source': src}
     outer = []
-    for i in _iter_find(d, TAG + b'\x5c\x00', zs):
-        if not _is_mesh(d, i):
+    cands = sorted(j for t in mt for j in _iter_find(d, TAG + bytes((t, 0)), zs))
+    for i in cands:
+        if not _is_mesh_of(d, i, src):
             continue
         if any(a <= i < b for a, b in info['strips']):
             continue
@@ -276,15 +337,13 @@ def plan(d, force=False):
         s, e = i + 10, i + size
         if e > len(d) or d[e - 4:e] != END:
             raise ConvertError('网格块 @%x 缺少结束标记' % i)
-        # a mesh nested inside another mesh outside slot 23 (e.g. at the end of the layer list,
-        # seen in 2025 files with layers) has no known 2022 counterpart
+        # a mesh nested inside another mesh outside slot 23: the tail of the layer list (slot 15,
+        # C3 chunk) may hold '01 + u32 + (13, 1, mesh, 19)'.  2021/2022 files carry the same group,
+        # so the inner mesh is converted like any other one (chunk sizes are fixed up afterwards).
         if any(a < i < b for a, b in outer):
-            info['unverified'].append((i, ('nested',)))
-            if not force:
-                continue
-            raise ConvertError('网格块 @%x 含无法识别的嵌套结构' % i)
+            info['nested'] = info.get('nested', 0) + 1
         outer.append((i, e))
-        f = s + 45 + 0x16C
+        f = s + pre + 0x16C
         if d[f + 4:f + 8] != b'\x01\x00\x00\x00' or d[f:f + 4] not in (b'\0\0\0\0', b'\x01\0\0\0'):
             raise ConvertError('网格块 @%x 的 0x16C 字段不符合预期：%s' % (i, bytes(d[f:f + 8]).hex()))
         lay = _slot_layout(d, f + 8, e)
@@ -304,10 +363,11 @@ def plan(d, force=False):
                 continue
             used = {n for n, _ in data}
             if used & set(DROP_SLOTS) or (NEW25_SLOT in used and
-                                           next(k for n, k in data if n == NEW25_SLOT) != NEW25_GROUP):
+                                           next(k for n, k in data if n == NEW25_SLOT) not in NEW25_GROUPS):
                 raise ConvertError('网格块 @%x 在 2022 没有的槽位上有数据' % i)
         edits.append((i + 4, i + 6, b'\x54\x00'))
-        edits.append((s, s + 45, b''))
+        if pre:
+            edits.append((s, s + pre, b''))
         edits.append((f, f + 8, b''))
         # drop the 4 slots ZBrush 2022 does not have: all empty, except slot 23, which may hold
         # the 2025-only feature -- that is removed together with its flag
@@ -334,14 +394,66 @@ def plan(d, force=False):
     return edits, info
 
 
-def convert(src, dst, template, force=False, progress=None):
-    """Convert src (2025+ ZTL) to dst (ZBrush 2022 ZTL). Returns info dict. Never touches src."""
+# ---------------- 2026 -> 2025 ----------------
+# ZBrush 2026 keeps format 1009 but writes mesh chunks of type 93; their layout is the 2025 type 92
+# one byte for byte (same GUID, 0x16C field, 42 slots).  For ZBrush 2025 the type becomes 92; the
+# file header, top-level document chunks and tool palettes come from a file saved by ZBrush 2025.
+MESH_2026 = 93
+
+
+def has_2026_mesh(d):
+    if len(d) < 0x60 or bytes(d[:11]) != b'ZBrush File' or struct.unpack_from('<I', d, 80)[0] != FMT_2025:
+        return False
+    return any(_is_mesh(d, i) for i in _iter_find(d, TAG + bytes((MESH_2026, 0)), HDR_END))
+
+
+def path_has_2026_mesh(path):
+    with open(path, 'rb') as fh:
+        if os.fstat(fh.fileno()).st_size < 0x60:
+            return False
+        d = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            return has_2026_mesh(d)
+        finally:
+            d.close()
+
+
+def plan_to2025(d, force=False):
+    if len(d) < 0x60 or struct.unpack_from('<I', d, 80)[0] != FMT_2025:
+        raise ConvertError('不是 ZBrush 2026 保存的 ZTL（格式号不是 1009）')
+    o = HDR_END; tops = []
+    while o < len(d):
+        h = _hdr(d, o, len(d))
+        if not h:
+            break
+        tops.append((o, h[0], h[1])); o += h[1]
+    if o != len(d) or not tops or tops[-1][1] != 1004 or sum(1 for t in tops if t[1] == 1004) != 1:
+        raise ConvertError('文件顶层结构异常：%s' % [t[1] for t in tops])
+    zs = tops[-1][0]
+    edits = []; info = {'meshes': 0, 'palettes': 0, 'kinds': {}, 'unverified': [], 'zs': zs, 'strips': [],
+                        'source': '2026', 'target': '2025'}
+    for i in _iter_find(d, TAG + bytes((MESH_2026, 0)), zs):
+        if not _is_mesh(d, i):
+            continue
+        size = struct.unpack_from('<I', d, i + 6)[0]
+        if i + size > len(d) or d[i + size - 4:i + size] != END:
+            raise ConvertError('网格块 @%x 缺少结束标记' % i)
+        edits.append((i + 4, i + 5, bytes((92,))))
+        info['meshes'] += 1
+    if info['meshes'] == 0:
+        raise ConvertError('没有 2026 格式的网格块（2025 应能直接打开）')
+    return edits, info
+
+
+def convert(src, dst, template, force=False, progress=None, target='2022'):
+    """Convert src to dst: target '2022' (2024/2025/2026 -> ZBrush 2022 ZTL, template from 2022) or
+    '2025' (2026 -> ZBrush 2025 ZTL, template from 2025).  Returns info dict.  Never touches src."""
     if os.path.abspath(src) == os.path.abspath(dst):
         raise ConvertError('输出文件不能覆盖源文件')
     with open(src, 'rb') as fh:
         d = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
         try:
-            edits, info = plan(d, force)
+            edits, info = (plan_to2025 if target == '2025' else plan)(d, force)
             zs = info['zs']
             pals = []
             for i in _iter_find(d, TAG + b'\x0a\x00', zs):
@@ -419,7 +531,8 @@ def _verify(path, body_start, n_in, info):
     with open(path, 'rb') as fh:
         r = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
         try:
-            if struct.unpack_from('<I', r, 80)[0] != FMT_2022:
+            to25 = info.get('target') == '2025'
+            if struct.unpack_from('<I', r, 80)[0] != (FMT_2025 if to25 else FMT_2022):
                 raise ConvertError('校验失败：文件头')
             o = HDR_END
             while o < len(r):
@@ -429,7 +542,12 @@ def _verify(path, body_start, n_in, info):
                 o += h[1]
             if o != len(r):
                 raise ConvertError('校验失败：顶层块未对齐到文件末尾')
-            if not info['unverified'] and any(_is_mesh(r, i) for i in _iter_find(r, TAG + b'\x5c\x00', body_start)):
+            if to25:
+                if any(_is_mesh(r, i) for i in _iter_find(r, TAG + bytes((MESH_2026, 0)), body_start)):
+                    raise ConvertError('校验失败：仍有 2026 格式网格块')
+            elif not info['unverified'] and (
+                    any(_is_mesh(r, i) for t in MESH_2025 for i in _iter_find(r, TAG + bytes((t, 0)), body_start)) or
+                    any(_is_mesh_of(r, i, '2024') for i in _iter_find(r, TAG + b'\x5b\x00', body_start))):
                 raise ConvertError('校验失败：仍有 2025 格式网格块')
             pals = []
             for i in _iter_find(r, TAG + b'\x0a\x00', body_start):
