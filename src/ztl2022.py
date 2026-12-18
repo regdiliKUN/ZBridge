@@ -40,44 +40,67 @@ HDR_END = 0x5C
 FMT_2025 = 1009
 FMT_2022 = 1008
 
-# (attachment kind, slot) -> (zero flags to drop before it, zero bytes to drop after it)
-SLOT_RULES = {
-    ((13, 4), 1): (0, 4),       # load-tested in 2022; paired samples
-    ((13, 4), 4): (0, 4),       # paired samples (morph target)
-    ((13, 3), 13): (0, 4),      # paired samples (layer)
-    ((12, 1, 10), 35): (3, 1),  # paired samples (texture map)
-    ((7,), 40): (4, 0),         # 2025 files: slot 40; 2022 files: slot 36 (survey)
-    ((13, 3), 9): (0, 4),       # same slot in 2022 files, 4 fewer slots after it (survey)
-    ((13, 4), 10): (0, 4),      # same slot in 2022 files, 4 fewer slots after it (survey)
-    (None, None): (0, 4),       # nothing but a 2025-only feature, which is dropped
-}
-# plausible but not checked against a 2022 file (used only with force=True)
-GUESS_SLOT_RULES = {
-    ((13, 4), 7): (0, 4), ((13, 4), 13): (0, 4),
-    ((13, 3), 1): (0, 4), ((13, 3), 4): (0, 4), ((13, 3), 7): (0, 4), ((13, 3), 10): (0, 4),
-}
-# 2025-only attachment (t13, t1, a complete mesh chunk, t19), always in slot 21 -- a slot 2022 does not have.
-# Checked: 18 empty slots then (7) follow it in 45 files, which puts (7) on its usual slot 40.
+# ---------------- mesh slot layout ----------------
+# After the mesh body (from the 0x16C field on) come raw data, a type-2 chunk (size 260), then a
+# run of slots.  Each slot is a flag byte: 0 = empty, 1 = one or more chunks follow.  Slots 1 and 2
+# always hold the mesh itself.  ZBrush 2025 writes 42 slots, ZBrush 2022 writes 38; both end with
+# the same 12-byte trailer.  Surveyed on ~45,000 meshes (2025) and ~5,800 meshes (2022), including
+# the same model saved by both versions (slots 6/16/42 in 2025 = 6/16/38 in 2022):
+#   slots 1..21 are the same in both versions;
+#   slot 23 is new in 2025 (empty, or the 2025-only feature (13,1,92,19): t13, t1, a full mesh, t19);
+#   two more new slots lie in 24..36 and one in 39..41 -- always empty;
+#   texture slots 37/38 -> 34/35, slot 42 (7,) -> 38.
+# This agrees with every case v1.2 load-tested in ZBrush 2022 (docs/真实ZTL转换.md), where the
+# slots were counted from the last data slot instead of from the mesh.
 NEW25_GROUP = (13, 1, 92, 19)
-NEW25_SLOT = 21
+NEW25_SLOT = 23
+SLOTS_2025 = 42
+SLOTS_2022 = 38
+TRAILER = 12
+DROP_SLOTS = (24, 25, 39)     # + NEW25_SLOT; any empty slot of the right range gives the same bytes
+BODY_C2 = TAG + b'\x02\x00' + struct.pack('<I', 260)
+KNOWN_KINDS = {(13, 4), (13, 3), (12, 1, 10), (7,)}
 
 
-def _zeros_back(d, k, lo):
-    n = 0
-    while k > lo and d[k - 1] == 0 and d[k - 4:k] != END:
-        k -= 1; n += 1
-    return n
-
-
-def _new25_group(d, j, e):
-    g0 = j - 64
-    if _hdr(d, g0, e) != (13, 16) or _hdr(d, j - 48, e) != (1, 48):
+def _slot_layout(d, p, e, nslots=SLOTS_2025):
+    """Parse the slot run of a mesh chunk ending at e.
+    Returns ([(slot, kinds, (start, end))], {slot: flag offset}), or None if the bytes do not fit."""
+    j = d.find(BODY_C2, p, e)
+    if j < 0:
         return None
-    k = j + _hdr(d, j, e)[1]
-    h = _hdr(d, k, e)
-    if not h or h[0] != 19:
+    q = j + 260
+    slots = []; flag_at = {}
+    for n in range(1, nslots + 1):
+        if q >= e - 4:
+            return None
+        b = d[q]; flag_at[n] = q; q += 1
+        if b == 0:
+            continue
+        if b != 1:
+            return None
+        a = q; kinds = []
+        while True:
+            h = _hdr(d, q, e)
+            if not h:
+                break
+            kinds.append(h[0]); q += h[1]
+        if not kinds:
+            return None
+        slots.append((n, tuple(kinds), (a, q)))
+    if e - 4 - q != TRAILER:
         return None
-    return (g0, k + h[1])
+    if [x[:2] for x in slots[:2]] != [(1, (13, 4)), (2, (13, 4))]:
+        return None
+    return slots, flag_at
+
+
+def _slot_ok(n, kind):
+    """Is a 2025 slot holding this kind known to map onto ZBrush 2022?"""
+    if n == NEW25_SLOT:
+        return kind == NEW25_GROUP
+    if kind not in KNOWN_KINDS:
+        return False
+    return n <= 21 or n in (37, 38) or n == SLOTS_2025
 
 
 class ConvertError(Exception):
@@ -243,6 +266,7 @@ def plan(d, force=False):
         raise ConvertError('文件顶层结构异常：%s' % [t[1] for t in tops])
     zs = tops[-1][0]
     edits = []; info = {'meshes': 0, 'palettes': 0, 'kinds': {}, 'unverified': [], 'zs': zs, 'strips': []}
+    outer = []
     for i in _iter_find(d, TAG + b'\x5c\x00', zs):
         if not _is_mesh(d, i):
             continue
@@ -252,79 +276,51 @@ def plan(d, force=False):
         s, e = i + 10, i + size
         if e > len(d) or d[e - 4:e] != END:
             raise ConvertError('网格块 @%x 缺少结束标记' % i)
+        # a mesh nested inside another mesh outside slot 23 (e.g. at the end of the layer list,
+        # seen in 2025 files with layers) has no known 2022 counterpart
+        if any(a < i < b for a, b in outer):
+            info['unverified'].append((i, ('nested',)))
+            if not force:
+                continue
+            raise ConvertError('网格块 @%x 含无法识别的嵌套结构' % i)
+        outer.append((i, e))
         f = s + 45 + 0x16C
         if d[f + 4:f + 8] != b'\x01\x00\x00\x00' or d[f:f + 4] not in (b'\0\0\0\0', b'\x01\0\0\0'):
             raise ConvertError('网格块 @%x 的 0x16C 字段不符合预期：%s' % (i, bytes(d[f:f + 8]).hex()))
-        cs = _child_chain_start(d, f + 8, e)
-        if cs is None:
-            raise ConvertError('网格块 @%x 找不到附属数据块' % i)
-        q, _ = _chain(d, cs, e)
-        kinds = []; p = cs
-        while p < q:
-            typ, sz = _hdr(d, p, e); kinds.append(typ); p += sz
-        kind = tuple(kinds)
-        info['kinds'][kind] = info['kinds'].get(kind, 0) + 1
-        # The data after the mesh body is a run of slots, each a flag byte (0 = empty) optionally
-        # followed by chunks.  2025 has 4 more slots than 2022; which slots are new is only known
-        # relative to the slot that holds data, so rules are keyed by (attachment kind, slot).
-        group = None
-        if kind == NEW25_GROUP:
-            group = (cs, q); present = None
-        else:
-            j = d.rfind(TAG + b'\x5c\x00', f + 8, cs)
-            if j >= 0 and _is_mesh(d, j):
-                group = _new25_group(d, j, e)
-                if group is None or d[cs - 1] != 1 or any(d[group[1]:cs - 1]):
-                    info['unverified'].append((i, ('nested?', kind)))
-                    if not force:
-                        continue
-                    raise ConvertError('网格块 @%x 含无法识别的嵌套结构' % i)
-            present = kind
-        if d[(group[0] if group else cs) - 1] != 1:
-            info['unverified'].append((i, ('no-flag', kind)))
+        lay = _slot_layout(d, f + 8, e)
+        if lay is None:
+            info['unverified'].append((i, ('layout',)))
             if not force:
                 continue
-            raise ConvertError('网格块 @%x 附属数据前缺少标志字节' % i)
-        if group:
-            # the feature always sits in slot NEW25_SLOT (one of the slots 2022 does not have);
-            # zero-counting back from it is unreliable when an earlier slot holds data
-            between = (cs - 1 - group[1]) if present else 0
-            slot = NEW25_SLOT + between + 1
-        else:
-            zb = _zeros_back(d, cs - 1, f + 8)
-            slot = zb + 1
-        key = (present, slot if present else None)
-        rule = SLOT_RULES.get(key) or (GUESS_SLOT_RULES.get(key) if force else None)
-        if rule is None:
-            info['unverified'].append((i, (kind, slot)))
+            raise ConvertError('网格块 @%x 的附属数据排布无法识别' % i)
+        slots, flag_at = lay
+        data = [(n, k) for n, k, _ in slots if n > 2]
+        for n, k in data:
+            info['kinds'][k] = info['kinds'].get(k, 0) + 1
+        bad = [(k, n) for n, k in data if not _slot_ok(n, k)]
+        if bad:
+            info['unverified'].extend((i, x) for x in bad)
             if not force:
                 continue
-            rule = (0, 0)
-        before, after = rule
-        if any(d[q:q + after]):
-            raise ConvertError('网格块 @%x 尾部字段非零' % i)
+            used = {n for n, _ in data}
+            if used & set(DROP_SLOTS) or (NEW25_SLOT in used and
+                                           next(k for n, k in data if n == NEW25_SLOT) != NEW25_GROUP):
+                raise ConvertError('网格块 @%x 在 2022 没有的槽位上有数据' % i)
         edits.append((i + 4, i + 6, b'\x54\x00'))
         edits.append((s, s + 45, b''))
         edits.append((f, f + 8, b''))
-        if group:
-            # 2025-only feature (shared source mesh): drop it and leave its slots empty
-            g0, g1 = group
-            # empty the feature's slot; the rule for what follows drops the 4 slots 2022 lacks
-            edits.append((g0 - 1, g1, bytes(1)))
-            info['strips'].append((g0 - 1, g1))
-            if not present and any(d[g1:g1 + after]):
-                raise ConvertError('网格块 @%x 尾部字段非零' % i)
-            if present and before:
-                if before > between or any(d[cs - 1 - before:cs - 1]):
-                    raise ConvertError('网格块 @%x 标志区非零' % i)
-                edits.append((cs - 1 - before, cs - 1, b''))
+        # drop the 4 slots ZBrush 2022 does not have: all empty, except slot 23, which may hold
+        # the 2025-only feature -- that is removed together with its flag
+        g = next((r for n, k, r in slots if n == NEW25_SLOT), None)
+        fa = flag_at[NEW25_SLOT]
+        if g:
+            edits.append((fa, g[1], b''))
+            info['strips'].append((fa + 1, g[1]))
             info['dropped_features'] = info.get('dropped_features', 0) + 1
-        elif before:
-            if any(d[cs - 1 - before:cs - 1]):
-                raise ConvertError('网格块 @%x 标志区非零' % i)
-            edits.append((cs - 1 - before, cs - 1, b''))
-        if after:
-            edits.append((q, q + after, b''))
+        else:
+            edits.append((fa, fa + 1, b''))
+        for n in DROP_SLOTS:
+            edits.append((flag_at[n], flag_at[n] + 1, b''))
         info['meshes'] += 1
     if info['unverified'] and not force:
         ks = sorted({k for _, k in info['unverified']}, key=str)

@@ -221,6 +221,8 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
         res["detail"] = Msg("real_dst_unsupported", dst=dst_id)
         return res
     tmpl = ztl2022.Template.from_bin(_resource("template2022.bin"))
+    if is_zpr(src_path):
+        return convert_real_zpr(src_path, dst_id, tmpl, opts, res)
     out_path = output_name(src_path, dst_id, "ztl", opts.get("out_dir"))
     try:
         info = ztl2022.convert(src_path, out_path, tmpl, force=bool(opts.get("force")),
@@ -253,6 +255,75 @@ def convert_real_ztl(src_path, dst_id, fmt, ver, opts, res):
         detail = detail + " "
         for m in notes:
             detail = detail + m
+    res["detail"] = detail
+    return res
+
+
+def is_zpr(path):
+    """ZBrush 项目文件（.zpr）：文件头 0x4C 处为 'RPZ'（ZTL 为 'LTZ'）。"""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(0x50)
+        return len(h) == 0x50 and h.startswith(b"ZBrush File") and h[0x4C:0x4F] == b"RPZ"
+    except OSError:
+        return False
+
+
+def zpr_out_dir(src_path, dst_id, out_dir=None):
+    p = Path(src_path)
+    return str(Path(out_dir or p.parent) / f"{p.stem}_to{dst_id}")
+
+
+def convert_real_zpr(src_path, dst_id, tmpl, opts, res):
+    """ZPR 项目 → 每个工具一个 2022 格式 ZTL，放进 <项目名>_to<版本> 文件夹。"""
+    import ztl2022
+    import zpr2022
+    out_dir = zpr_out_dir(src_path, dst_id, opts.get("out_dir"))
+    try:
+        items = zpr2022.convert(src_path, out_dir, tmpl, force=bool(opts.get("force")),
+                                progress=opts.get("progress"))
+    except ztl2022.ConvertError as e:
+        res["state"] = "failure"; res["detail"] = Msg("convert_failed", e=engine_error(e)); return res
+    ok = [it for it in items if it[3]]
+    fails = [it for it in items if not it[3]]
+    res["outs"] = [it[3] for it in ok]
+    res["replacements"] = sum(it[4]["meshes"] for it in ok)
+    notes = []
+    dropped = sum(it[4].get("dropped_features", 0) for it in ok)
+    if dropped:
+        notes.append(Msg("note_dropped", n=dropped))
+    if any(it[4]["unverified"] for it in ok):
+        notes.append(Msg("note_forced"))
+    for i, name, act, _, e in fails:
+        if isinstance(e, ztl2022.Unverified):
+            try:
+                ks = sorted({k for _, k in e.info["unverified"]}, key=str)
+                em = Msg("unverified_struct", kinds=", ".join(str(k) for k in ks), n=len(e.info["unverified"]))
+            except Exception:
+                em = engine_error(e)
+        else:
+            em = engine_error(e)
+        tool = Msg.raw(name) + (Msg("zpr_active") if act else "")
+        notes.append(Msg("zpr_tool_fail", i=i + 1, tool=tool, e=em))
+    detail = Msg("zpr_done", n=len(items), ok=len(ok), name=Path(out_dir).name) if ok         else Msg("zpr_none", n=len(items))
+    for m in notes:
+        detail = detail + " " + m
+    if not ok:
+        try:
+            os.rmdir(out_dir)          # 一个都没转出来时不留空文件夹
+        except OSError:
+            pass
+        res["state"] = "major_incompatible"
+        if any(isinstance(it[4], ztl2022.Unverified) for it in fails):
+            detail = Msg("unverified_hint", e=detail)
+        res["detail"] = detail
+        return res
+    res["out"] = out_dir
+    res["ok"] = True
+    res["state"] = "done"
+    if fails:
+        detail = detail + " " + (Msg("unverified_hint", e="") if any(
+            isinstance(it[4], ztl2022.Unverified) for it in fails) else "")
     res["detail"] = detail
     return res
 
@@ -354,7 +425,7 @@ def max_span_report():
 # ======================================================================
 # 3. GUI（Tkinter，零外部依赖，保证 exe 自包含）
 # ======================================================================
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 APP_ID = "ZBridge.Desktop.1"
 
 
@@ -420,7 +491,7 @@ def inspect_file(path):
         fmt, ver = ztl2022.file_format(path)
         if fmt is not None:
             vid = real_version_id(ver)
-            info["ver_text"] = f"ZBrush {vid or ver}"
+            info["ver_text"] = f"ZBrush {vid or ver}" + (" · ZPR" if is_zpr(path) else "")
             if fmt == ztl2022.FMT_2025:
                 info["convertible"] = True
             else:
@@ -1074,7 +1145,7 @@ class ZBridgeApp:
         if self.worker:
             return
         files = filedialog.askopenfilenames(title=tr("dlg_pick_files"),
-                                            filetypes=[(tr("ft_ztl"), "*.ztl"), (tr("ft_all"), "*.*")])
+                                            filetypes=[(tr("ft_ztl"), "*.ztl *.zpr"), (tr("ft_all"), "*.*")])
         if files:
             self.add_files(files)
 
@@ -1094,7 +1165,7 @@ class ZBridgeApp:
             p = os.path.normpath(p)
             if os.path.isdir(p):
                 for dp, _, fns in os.walk(p):
-                    found += [os.path.join(dp, fn) for fn in sorted(fns) if fn.lower().endswith(".ztl")]
+                    found += [os.path.join(dp, fn) for fn in sorted(fns) if fn.lower().endswith((".ztl", ".zpr"))]
             elif os.path.isfile(p):
                 found.append(p)
         known = {f["path"].lower() for f in self.files.values()}
@@ -1918,13 +1989,16 @@ def verify_all_jumps(workdir=None):
 
 
 def _cli_convert(args):
-    """ZBridge.exe --convert 文件1 [文件2 ...] [--to 2022] [--force]
+    """ZBridge.exe --convert 文件1 [文件2 ...] [--to 2022] [--force] [--out 输出文件夹]
+    文件可以是 .ztl 或 .zpr（ZPR 的每个工具转出一个 ZTL，放进 <项目名>_to2022 文件夹）。
     无控制台（窗口版 exe）时，结果写入当前目录的 zbridge_cli.log。返回码：0 全部成功，1 有失败。"""
-    dst = "2022"; force = False; files = []
+    dst = "2022"; force = False; files = []; out_dir = None
     it = iter(args)
     for a in it:
         if a == "--to":
             dst = next(it, dst)
+        elif a == "--out":
+            out_dir = next(it, None)
         elif a == "--force":
             force = True
         else:
@@ -1932,7 +2006,7 @@ def _cli_convert(args):
     lines = []
     ok = 0
     for fp in files:
-        r = convert_file(fp, dst, {"force": force})
+        r = convert_file(fp, dst, {"force": force, "out_dir": out_dir})
         ok += 1 if r["ok"] else 0
         lines.append(f"[{r['state']}] {fp} -> {r.get('out') or '-'} | {r['detail']}")
     lines.append(tr("cli_done", ok=ok, n=len(files)))
